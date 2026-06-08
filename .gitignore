@@ -1,0 +1,50 @@
+# ========== 环境变量 & 密钥 ==========
+.env
+.env.local
+*.env
+!.env.example
+
+# ========== Python ==========
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# ========== 虚拟环境 ==========
+.venv/
+venv/
+env/
+
+# ========== IDE ==========
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ========== UV ==========
+uv.lock
+
+# ========== 数据 & 模型 ==========
+chroma_data/
+data/
+*.pkl
+*.bin
+*.pt
+*.onnx
+models/
+
+# ========== 日志 ==========
+logs/
+*.log
+
+# ========== Spark ==========
+spark-warehouse/
+derby.log
+metastore_db/
+
+# ========== OS ==========
+.DS_Store
+Thumbs.db

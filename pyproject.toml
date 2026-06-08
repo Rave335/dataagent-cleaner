@@ -1,0 +1,98 @@
+[project]
+name = "dataagent-cleaner"
+version = "0.1.0"
+description = "多Agent协作数据清洗平台 - MCP + LangGraph + DeepSeek-V3"
+requires-python = ">=3.14"
+authors = [
+    { name = "zhoujiangtao" }
+]
+keywords = ["data-cleaning", "multi-agent", "langgraph", "mcp", "deepseek", "rag"]
+
+dependencies = [
+    # --- 后端基座 (L4) ---
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.5.0",
+    "sqlalchemy[asyncio]>=2.0.35",
+    "asyncpg>=0.29.0",
+    "alembic>=1.13.0",
+    "celery[redis]>=5.4.0",
+    "redis>=5.1.0",
+    "httpx>=0.27.0",
+    "python-multipart>=0.0.12",
+
+    # --- AI智能体与编排 (L1) ---
+    "langgraph>=0.2.0",
+    "langchain>=0.3.0",
+    "langchain-core>=0.3.0",
+    "openai>=1.50.0",
+    "mcp>=1.0.0",
+    "tiktoken>=0.7.0",
+
+    # --- 知识与记忆 (L2) ---
+    "neo4j>=5.26.0",
+    "chromadb>=0.5.0",
+    "sentence-transformers>=3.1.0",
+
+    # --- 数据处理与计算 (L3) ---
+    "pandas>=2.2.0",
+    "numpy>=2.1.0",
+    "pyarrow>=17.0.0",
+    "duckdb>=1.1.0",
+
+    # --- 可观测性 (L5) ---
+    "langfuse>=2.50.0",
+    "prometheus-client>=0.20.0",
+    "structlog>=24.0.0",
+
+    # --- 工具 ---
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0.0",
+    "rich>=13.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "httpx>=0.27.0",
+    "black>=24.0.0",
+    "ruff>=0.6.0",
+    "mypy>=1.11.0",
+]
+data = [
+    "pyspark>=3.5.0",
+    "pyiceberg>=0.7.0",
+]
+frontend = []  # 前端由 Node.js 管理，见 frontend/package.json
+
+[project.scripts]
+dataagent-api = "backend.api.main:app"
+dataagent-worker = "backend.tasks.celery_app:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"config" = "dataagent_cleaner/config"
+"deploy" = "dataagent_cleaner/deploy"
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

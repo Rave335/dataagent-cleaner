@@ -1,0 +1,101 @@
+# ============================================================
+# DataAgent Cleaner - 本地开发环境编排
+# 启动: docker compose up -d
+# ============================================================
+
+services:
+
+  # --- PostgreSQL 16 (元数据/任务存储) ---
+  postgres:
+    image: postgres:16-alpine
+    container_name: dataclean-pg
+    environment:
+      POSTGRES_USER: dataclean
+      POSTGRES_PASSWORD: dataclean123
+      POSTGRES_DB: dataclean
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dataclean"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # --- Neo4j 5 (知识图谱) ---
+  neo4j:
+    image: neo4j:5-community
+    container_name: dataclean-neo4j
+    environment:
+      NEO4J_AUTH: neo4j/neo4j123
+      NEO4J_PLUGINS: '["apoc"]'
+    ports:
+      - "7474:7474"   # HTTP
+      - "7687:7687"   # Bolt
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "neo4j", "-p", "neo4j123", "RETURN 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # --- Redis 7 (缓存 / Celery Broker) ---
+  redis:
+    image: redis:7-alpine
+    container_name: dataclean-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # --- Chroma (向量数据库) ---
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: dataclean-chroma
+    ports:
+      - "8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ANONYMIZED_TELEMETRY: "FALSE"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v2/heartbeat"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # --- MinIO (Iceberg 对象存储) ---
+  minio:
+    image: minio/minio:latest
+    container_name: dataclean-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # API
+      - "9001:9001"   # Console
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+volumes:
+  pg_data:
+  neo4j_data:
+  neo4j_logs:
+  redis_data:
+  chroma_data:
+  minio_data:

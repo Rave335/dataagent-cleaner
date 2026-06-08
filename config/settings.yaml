@@ -1,0 +1,130 @@
+# ============================================================
+# DataAgent Cleaner - 全局声明式配置
+# ============================================================
+
+app:
+  name: DataAgent-Cleaner
+  version: "0.1.0"
+  env: development
+  debug: true
+  log_level: DEBUG
+
+# --- L1: AI 智能体与编排层 ---
+llm:
+  provider: deepseek
+  model: deepseek-chat       # DeepSeek-V3
+  temperature: 0.1
+  max_tokens: 8192
+  request_timeout: 120
+
+mcp:
+  server_name: dataagent-mcp-server
+  version: "1.0.0"
+  transport: stdio
+
+langgraph:
+  checkpoint_ttl: 3600       # 状态快照保留 (秒)
+  max_retries: 3
+  recursion_limit: 50
+
+# Agent 角色配置
+agents:
+  profiler:
+    name: 列类型注释器
+    description: 推断每列数据类型与统计画像
+    temperature: 0.0
+  rule_caller:
+    name: 规则引擎调用器
+    description: 基于规则库检测并清洗数据
+    temperature: 0.0
+  semantic_caller:
+    name: AI语义清洗器
+    description: 调用 DeepSeek 进行语义级数据修复
+    temperature: 0.3
+  sanitizer:
+    name: 数据脱敏器
+    description: 识别并脱敏 PII/敏感字段
+    temperature: 0.0
+  validator:
+    name: 质量校验器
+    description: 汇总清洗结果并生成质量报告
+    temperature: 0.0
+  evolver:
+    name: 自进化器
+    description: 根据清洗反馈迭代规则与 Prompt
+    temperature: 0.5
+
+# --- L2: 知识与记忆层 ---
+neo4j:
+  uri: bolt://localhost:7687
+  user: neo4j
+  password: neo4j123
+  database: neo4j
+
+chroma:
+  host: localhost
+  port: 8001
+  persist_directory: ./chroma_data
+  collection_name: dataagent_cleaning
+
+redis:
+  url: redis://localhost:6379/0
+  blackboard_ttl: 86400      # 共享黑板过期时间
+
+# --- L3: 数据处理与计算层 ---
+spark:
+  master: local[*]
+  app_name: DataAgentCleaner
+  driver_memory: 4g
+  executor_memory: 4g
+
+pandas:
+  chunk_size: 100000          # 分块处理阈值 (行数)
+
+iceberg:
+  warehouse: s3://datalake/
+  catalog: jdbc
+  catalog_uri: jdbc:postgresql://localhost:5432/dataclean
+
+# --- L4: 后端与微服务层 ---
+postgresql:
+  host: localhost
+  port: 5432
+  user: dataclean
+  password: dataclean123
+  database: dataclean
+  pool_size: 20
+  max_overflow: 10
+
+celery:
+  broker_url: redis://localhost:6379/1
+  result_backend: redis://localhost:6379/2
+  task_serializer: json
+  result_serializer: json
+  timezone: Asia/Shanghai
+  worker_concurrency: 4
+
+# --- L5: 可观测性 ---
+langfuse:
+  enabled: true
+  host: https://cloud.langfuse.com
+
+prometheus:
+  enabled: true
+  metrics_port: 9090
+
+logging:
+  format: structured             # structured | text
+  level: DEBUG
+  elk_enabled: false
+
+# 规则引擎内置规则
+rules:
+  builtin:
+    - trim_whitespace
+    - remove_duplicates
+    - fill_null_with_default
+    - standardize_date_format
+    - validate_email
+    - detect_pii
+    - normalize_phone
