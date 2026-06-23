@@ -1,0 +1,87 @@
+{
+  "preview_id": "90de60c3-305d-4f45-9cfe-a864f133c1eb",
+  "task_id": "2dd92e34-1ae8-4329-a2a4-299e64f821d5",
+  "workflow_name": "default_clean_flow",
+  "file_name": "sample.csv",
+  "file_type": "csv",
+  "input_path": "E:\\DataAgent\\runtime\\inputs\\90de60c3-305d-4f45-9cfe-a864f133c1eb_sample.csv",
+  "sample_rows": [
+    {
+      "name": "Alice",
+      "email": "alice@example.com"
+    },
+    {
+      "name": "Bob",
+      "email": "bob@example.com"
+    }
+  ],
+  "columns": [
+    "name",
+    "email"
+  ],
+  "total_rows": 2,
+  "estimated_output_path": "E:\\DataAgent\\runtime\\outputs\\2dd92e34-1ae8-4329-a2a4-299e64f821d5.parquet",
+  "preview_summary": {
+    "quality_report": {
+      "overall_score": 100.0,
+      "completeness_score": 100.0,
+      "consistency_score": 100.0,
+      "accuracy_score": 100.0,
+      "stability_score": 100.0,
+      "compliance_score": 100.0,
+      "rollback_recommended": false,
+      "details": {
+        "row_count": 2,
+        "column_count": 2,
+        "null_ratio": 0.0,
+        "duplicate_ratio": 0.0,
+        "rule_errors": 0,
+        "semantic_errors": 0,
+        "sanitized_columns": [
+          "email"
+        ],
+        "row_count_delta": 0
+      }
+    },
+    "node_history": [
+      {
+        "node": "profiler",
+        "status": "success",
+        "details": {
+          "duration_ms": 7,
+          "execution_engine": "pandas"
+        }
+      },
+      {
+        "node": "rule_caller",
+        "status": "success",
+        "details": {
+          "duration_ms": 0
+        }
+      },
+      {
+        "node": "sanitizer",
+        "status": "success",
+        "details": {
+          "duration_ms": 1
+        }
+      },
+      {
+        "node": "validator",
+        "status": "success",
+        "details": {
+          "duration_ms": 1
+        }
+      },
+      {
+        "node": "evolver",
+        "status": "success",
+        "details": {
+          "duration_ms": 0
+        }
+      }
+    ],
+    "errors": [],
+    "execution_engine": "pandas"
+  }
+}

@@ -27,6 +27,11 @@ env/
 # ========== UV ==========
 uv.lock
 
+# ========== 前端依赖 & 构建产物 ==========
+node_modules/
+frontend/dist/
+frontend/build/
+
 # ========== 数据 & 模型 ==========
 chroma_data/
 data/

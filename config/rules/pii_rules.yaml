@@ -1,0 +1,19 @@
+rules:
+  - name: normalize_phone_number
+    description: Normalize mainland China mobile phone numbers.
+    enabled: true
+    priority: 50
+    action: normalize_phone
+    params:
+      column: phone
+      country_code: "+86"
+
+  - name: mask_sensitive_identifiers
+    description: Hash sensitive identifiers before semantic processing.
+    enabled: true
+    priority: 60
+    action: mask_pii
+    params:
+      columns:
+        - id_card
+      method: hash

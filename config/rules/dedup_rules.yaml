@@ -1,0 +1,11 @@
+rules:
+  - name: deduplicate_by_business_key
+    description: Remove duplicate rows using common business identifiers.
+    enabled: true
+    priority: 70
+    action: remove_duplicates
+    params:
+      subset:
+        - email
+        - phone
+      keep: first

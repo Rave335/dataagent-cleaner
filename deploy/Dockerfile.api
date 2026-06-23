@@ -1,0 +1,31 @@
+FROM python:3.14-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    APP_HOME=/app
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml /app/pyproject.toml
+COPY backend /app/backend
+COPY config /app/config
+COPY alembic /app/alembic
+COPY alembic.ini /app/alembic.ini
+COPY deploy /app/deploy
+COPY .env.example /app/.env.example
+COPY README.md /app/README.md
+
+RUN python -m pip install --upgrade pip && \
+    python -m pip install .
+
+RUN chmod +x /app/deploy/scripts/start-api.sh
+
+EXPOSE 8000
+
+CMD ["/app/deploy/scripts/start-api.sh"]

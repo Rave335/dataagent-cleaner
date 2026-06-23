@@ -1,0 +1,64 @@
+import { http, unwrapData } from "@/services/http";
+import type {
+  CleaningConversationMessage,
+  CleaningPlan,
+  CleaningPlanResponse,
+  CleaningTaskRead,
+  CleaningTaskSummary,
+  PreviewConfirmResponse,
+  UploadPreviewRead
+} from "@/types/api";
+
+export interface PlanCleaningPayload {
+  file?: File | null;
+  userGoal: string;
+  workflowName: string;
+  outputFormat?: string;
+  messages?: CleaningConversationMessage[];
+}
+
+export interface PreviewCleaningPayload {
+  file: File;
+  workflowName: string;
+  outputFormat: string;
+  assistantPlan?: CleaningPlan | null;
+}
+
+export function listCleaningTasks(): Promise<CleaningTaskSummary[]> {
+  return unwrapData(http.get("/cleaning"));
+}
+
+export function getCleaningTask(taskId: string): Promise<CleaningTaskRead> {
+  return unwrapData(http.get(`/cleaning/${taskId}`));
+}
+
+export function planCleaning(payload: PlanCleaningPayload): Promise<CleaningPlanResponse> {
+  const formData = new FormData();
+  formData.append("user_goal", payload.userGoal);
+  formData.append("workflow_name", payload.workflowName);
+  if (payload.outputFormat) {
+    formData.append("output_format", payload.outputFormat);
+  }
+  if (payload.messages && payload.messages.length > 0) {
+    formData.append("messages_json", JSON.stringify(payload.messages));
+  }
+  if (payload.file) {
+    formData.append("file", payload.file);
+  }
+  return unwrapData(http.post("/cleaning/plan", formData));
+}
+
+export function previewCleaning(payload: PreviewCleaningPayload): Promise<UploadPreviewRead> {
+  const formData = new FormData();
+  formData.append("workflow_name", payload.workflowName);
+  formData.append("output_format", payload.outputFormat);
+  if (payload.assistantPlan) {
+    formData.append("assistant_plan_json", JSON.stringify(payload.assistantPlan));
+  }
+  formData.append("file", payload.file);
+  return unwrapData(http.post("/cleaning/preview", formData));
+}
+
+export function confirmPreview(previewId: string): Promise<PreviewConfirmResponse> {
+  return unwrapData(http.post(`/cleaning/confirm/${previewId}`));
+}

@@ -1,0 +1,94 @@
+{
+  "preview_id": "6ca19b66-691c-4a34-a1d8-fa6b375939ca",
+  "task_id": "11abfe88-60ca-4cc4-9557-deb5157fc616",
+  "workflow_name": "default_clean_flow",
+  "file_name": "sample.csv",
+  "file_type": "csv",
+  "input_path": "E:\\DataAgent\\runtime\\inputs\\6ca19b66-691c-4a34-a1d8-fa6b375939ca_sample.csv",
+  "sample_rows": [
+    {
+      "name": "Alice",
+      "email": "alice@example.com"
+    },
+    {
+      "name": "Bob",
+      "email": "bob@example.com"
+    }
+  ],
+  "columns": [
+    "name",
+    "email"
+  ],
+  "total_rows": 2,
+  "estimated_output_path": "E:\\DataAgent\\runtime\\outputs\\11abfe88-60ca-4cc4-9557-deb5157fc616.parquet",
+  "preview_summary": {
+    "quality_report": {
+      "overall_score": 95.0,
+      "completeness_score": 100.0,
+      "consistency_score": 80.0,
+      "accuracy_score": 100.0,
+      "stability_score": 100.0,
+      "compliance_score": 100.0,
+      "rollback_recommended": false,
+      "details": {
+        "row_count": 2,
+        "column_count": 3,
+        "null_ratio": 0.0,
+        "duplicate_ratio": 0.0,
+        "rule_errors": 2,
+        "semantic_errors": 0,
+        "sanitized_columns": [
+          "email"
+        ],
+        "row_count_delta": 0
+      }
+    },
+    "node_history": [
+      {
+        "node": "profiler",
+        "status": "success",
+        "details": {
+          "duration_ms": 5,
+          "execution_engine": "pandas"
+        }
+      },
+      {
+        "node": "rule_caller",
+        "status": "success",
+        "details": {
+          "duration_ms": 10
+        }
+      },
+      {
+        "node": "semantic_caller",
+        "status": "success",
+        "details": {
+          "duration_ms": 1
+        }
+      },
+      {
+        "node": "sanitizer",
+        "status": "success",
+        "details": {
+          "duration_ms": 1
+        }
+      },
+      {
+        "node": "validator",
+        "status": "success",
+        "details": {
+          "duration_ms": 1
+        }
+      },
+      {
+        "node": "evolver",
+        "status": "success",
+        "details": {
+          "duration_ms": 0
+        }
+      }
+    ],
+    "errors": [],
+    "execution_engine": "pandas"
+  }
+}

@@ -1,0 +1,32 @@
+rules:
+  - name: trim_common_text_fields
+    description: Trim leading and trailing whitespace for common text fields.
+    enabled: true
+    priority: 10
+    action: trim_whitespace
+    params:
+      columns:
+        - name
+        - email
+        - phone
+        - address
+
+  - name: normalize_created_date
+    description: Normalize created_at values to YYYY-MM-DD.
+    enabled: true
+    priority: 20
+    action: standardize_date
+    params:
+      columns:
+        - created_at
+      format: "%Y-%m-%d"
+
+  - name: validate_email_format
+    description: Mark invalid email rows without dropping data.
+    enabled: true
+    priority: 30
+    action: validate_regex
+    params:
+      column: email
+      pattern: "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
+      invalid_column: email_invalid

@@ -1,0 +1,100 @@
+"""Operational monitoring API routes."""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.api.auth import AuthenticatedUser, require_permission
+from backend.api.dependencies import get_db_session, get_redis_client
+from backend.data_engine.lake_io import LakeIO
+from backend.models.db_models import ExecutionLog, QualityReport
+from backend.models.schemas import (
+    ApiResponse,
+    CleaningTaskRead,
+    ExecutionLogRead,
+    QualityReportRead,
+    RollbackRequest,
+    RollbackResult,
+)
+from backend.models.service import get_cleaning_task
+
+router = APIRouter(prefix="/monitor", tags=["monitor"])
+
+
+@router.get("/tasks/{task_id}", response_model=ApiResponse)
+async def task_monitor(
+    task_id: str,
+    db: AsyncSession = Depends(get_db_session),
+    user: AuthenticatedUser = Depends(require_permission("monitor:read")),
+) -> ApiResponse:
+    del user
+    task = await get_cleaning_task(db, uuid.UUID(task_id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return ApiResponse(data={"task": CleaningTaskRead.model_validate(task)})
+
+
+@router.get("/tasks/{task_id}/quality", response_model=ApiResponse)
+async def task_quality(
+    task_id: str,
+    db: AsyncSession = Depends(get_db_session),
+    user: AuthenticatedUser = Depends(require_permission("monitor:read")),
+) -> ApiResponse:
+    del user
+    result = await db.execute(
+        select(QualityReport).where(QualityReport.task_id == uuid.UUID(task_id)).order_by(QualityReport.created_at.desc())
+    )
+    reports = [QualityReportRead.model_validate(item) for item in result.scalars().all()]
+    return ApiResponse(data={"task_id": task_id, "quality_reports": reports})
+
+
+@router.get("/tasks/{task_id}/logs", response_model=ApiResponse)
+async def task_logs(
+    task_id: str,
+    db: AsyncSession = Depends(get_db_session),
+    user: AuthenticatedUser = Depends(require_permission("monitor:read")),
+) -> ApiResponse:
+    del user
+    result = await db.execute(
+        select(ExecutionLog).where(ExecutionLog.task_id == uuid.UUID(task_id)).order_by(ExecutionLog.created_at.asc())
+    )
+    logs = [ExecutionLogRead.model_validate(item) for item in result.scalars().all()]
+    return ApiResponse(data={"task_id": task_id, "logs": logs})
+
+
+@router.get("/tasks/{task_id}/events", response_model=ApiResponse)
+async def task_events(
+    task_id: str,
+    user: AuthenticatedUser = Depends(require_permission("monitor:read")),
+) -> ApiResponse:
+    del user
+    redis_client = await get_redis_client()
+    events = await redis_client.lrange(f"dataagent:task:{task_id}:events", 0, 200)
+    return ApiResponse(data={"task_id": task_id, "events": events})
+
+
+@router.post("/rollback", response_model=ApiResponse)
+async def rollback_table(
+    payload: RollbackRequest,
+    user: AuthenticatedUser = Depends(require_permission("monitor:manage")),
+) -> ApiResponse:
+    del user
+    lake_io = LakeIO()
+    success = lake_io.rollback(
+        table_name=payload.table_name,
+        namespace=payload.namespace,
+        snapshot_id=payload.snapshot_id,
+    )
+    result = RollbackResult(
+        table_name=payload.table_name,
+        namespace=payload.namespace,
+        snapshot_id=payload.snapshot_id,
+        success=success,
+    )
+    if not success:
+        raise HTTPException(status_code=400, detail=result.model_dump())
+    return ApiResponse(data=result)

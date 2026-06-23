@@ -1,0 +1,29 @@
+workflow_name: default_clean_flow
+description: "Standard data cleaning pipeline: profile → sanitize → rule → validate"
+entry_point: profiler
+
+engine_policy:
+  small_data: pandas
+  large_data: spark
+  spark_threshold_rows: 1000000
+  spark_threshold_file_mb: 100
+
+topology:
+  - node: profiler
+    next: sanitizer
+  - node: sanitizer
+    next: rule_caller
+  - node: rule_caller
+    next: validator
+  - node: validator
+  - node: semantic_caller
+  - node: evolver
+
+semantic_policy:
+  enabled: false
+  insert_after: rule_caller
+  semantic_node: semantic_caller
+  enable_when:
+    risk_level:
+      - high
+    rule_errors_gte: 10
