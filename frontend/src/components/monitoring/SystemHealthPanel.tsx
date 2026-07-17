@@ -9,7 +9,7 @@ interface SystemHealthPanelProps {
 
 export function SystemHealthPanel({ health }: SystemHealthPanelProps) {
   return (
-    <Card title="基础中间件健康" bordered={false}>
+    <Card title="基础中间件健康状态" bordered={false}>
       <Space direction="vertical" size={16} style={{ width: "100%" }}>
         <Descriptions column={1} size="small">
           <Descriptions.Item label="整体状态">
@@ -27,9 +27,12 @@ export function SystemHealthPanel({ health }: SystemHealthPanelProps) {
           <Descriptions.Item label="Chroma">
             <ServiceStatusTag status={health?.chroma} />
           </Descriptions.Item>
+          <Descriptions.Item label="MinIO">
+            <ServiceStatusTag status={health?.minio} />
+          </Descriptions.Item>
         </Descriptions>
         <Typography.Text type="secondary">
-          当前面板直接对应后端 `/health`，用于部署前的基础依赖可用性判定。
+          当前面板直接对应后端 `/health`，用于部署前核验 PostgreSQL、Redis、Neo4j、Chroma 与 MinIO 的连通性。
         </Typography.Text>
       </Space>
     </Card>

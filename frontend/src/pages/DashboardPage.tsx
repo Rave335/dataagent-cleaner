@@ -14,55 +14,63 @@ import { getHealthCheck } from "@/services/api/health";
 import { listRules } from "@/services/api/rules";
 import type { CleaningTaskSummary } from "@/types/api";
 import { formatDateTime, formatNumber, formatPercent } from "@/utils/format";
+import { getErrorMessage } from "@/utils/errors";
 
 const recentTaskColumns: ColumnsType<CleaningTaskSummary> = [
   {
     title: "任务 ID",
     dataIndex: "id",
     key: "id",
-    ellipsis: true
+    ellipsis: true,
   },
   {
     title: "工作流",
     dataIndex: "workflow_name",
-    key: "workflow_name"
+    key: "workflow_name",
   },
   {
     title: "状态",
     dataIndex: "status",
     key: "status",
-    render: (value: string) => <TaskStatusTag status={value} />
+    render: (value: string) => <TaskStatusTag status={value} />,
   },
   {
     title: "质量分",
     dataIndex: "quality_score",
     key: "quality_score",
-    render: (value?: number | null) => formatPercent(value)
+    render: (value?: number | null) => formatPercent(value),
   },
   {
     title: "创建时间",
     dataIndex: "created_at",
     key: "created_at",
-    render: (value: string) => formatDateTime(value)
-  }
+    render: (value: string) => formatDateTime(value),
+  },
 ];
 
 export function DashboardPage() {
   const healthQuery = useQuery({
     queryKey: ["health"],
-    queryFn: getHealthCheck
+    queryFn: getHealthCheck,
+    staleTime: 30_000,
   });
   const taskQuery = useQuery({
     queryKey: ["cleaning", "tasks"],
-    queryFn: listCleaningTasks
+    queryFn: listCleaningTasks,
+    staleTime: 30_000,
+    placeholderData: [],
   });
   const dataSourceQuery = useQuery({
     queryKey: ["data-sources"],
-    queryFn: listDataSources
+    queryFn: listDataSources,
+    staleTime: 30_000,
+    placeholderData: [],
   });
   const ruleQuery = useQuery({
     queryKey: ["rules"],
-    queryFn: listRules
+    queryFn: listRules,
+    staleTime: 30_000,
+    placeholderData: [],
   });
 
   const tasks = taskQuery.data || [];
@@ -84,23 +92,23 @@ export function DashboardPage() {
 
   const trendOption = {
     tooltip: {
-      trigger: "axis"
+      trigger: "axis",
     },
     grid: {
       left: 24,
       right: 24,
       top: 24,
       bottom: 24,
-      containLabel: true
+      containLabel: true,
     },
     xAxis: {
       type: "category",
-      data: trendSource.map((item) => item.created_at.slice(5, 16).replace("T", " "))
+      data: trendSource.map((item) => item.created_at.slice(5, 16).replace("T", " ")),
     },
     yAxis: {
       type: "value",
       min: 0,
-      max: 100
+      max: 100,
     },
     series: [
       {
@@ -108,14 +116,17 @@ export function DashboardPage() {
         smooth: true,
         data: trendSource.map((item) => Number(item.quality_score || 0)),
         lineStyle: {
-          color: "#2563eb"
+          color: "#2563eb",
         },
         areaStyle: {
-          color: "rgba(37, 99, 235, 0.14)"
-        }
-      }
-    ]
+          color: "rgba(37, 99, 235, 0.14)",
+        },
+      },
+    ],
   };
+
+  const businessQueryErrors = [taskQuery.error, dataSourceQuery.error, ruleQuery.error].filter(Boolean);
+  const businessApiUnavailable = businessQueryErrors.length > 0;
 
   return (
     <div className="page-shell">
@@ -124,12 +135,21 @@ export function DashboardPage() {
         subtitle="汇总今日任务、规则资产、基础中间件健康与默认清洗工作流。"
       />
 
-      {taskQuery.isError || dataSourceQuery.isError || ruleQuery.isError ? (
+      {businessApiUnavailable ? (
         <Alert
           showIcon
           type="warning"
           message="部分业务接口暂不可用"
-          description="前端页面已就绪；如列表为空或请求失败，请先确认后端服务、数据库以及当前账号权限。"
+          description={
+            <Space direction="vertical" size={4}>
+              <Typography.Text>
+                当前不是前端问题，通常是后端业务表未初始化、数据库迁移未执行，或当前账号无对应权限。
+              </Typography.Text>
+              <Typography.Text type="secondary">
+                最近错误：{getErrorMessage(businessQueryErrors[0])}
+              </Typography.Text>
+            </Space>
+          }
           style={{ marginBottom: 16 }}
         />
       ) : null}
@@ -176,6 +196,7 @@ export function DashboardPage() {
               dataSource={[...tasks].sort((left, right) => right.created_at.localeCompare(left.created_at)).slice(0, 6)}
               pagination={false}
               size="small"
+              locale={{ emptyText: "暂无任务数据" }}
             />
           </Card>
         </Col>
@@ -183,9 +204,9 @@ export function DashboardPage() {
 
       <Card title="当前运行说明" bordered={false} style={{ marginTop: 16 }}>
         <Space direction="vertical" size={8}>
-          <Typography.Text>1. 数据先经 `Profiler → Sanitizer → Rule Caller → Validator` 主链路执行。</Typography.Text>
-          <Typography.Text>2. 高风险场景可插入 `Semantic Caller`，使用 GraphRAG 做补充清洗与召回增强。</Typography.Text>
-          <Typography.Text>3. 案例与规则收益最终由 `Evolver` 回写知识库，支持后续规则演进。</Typography.Text>
+          <Typography.Text>1. 数据当前按 `Profiler → Rule Caller → Sanitizer → Validator → Evolver` 主链路执行。</Typography.Text>
+          <Typography.Text>2. 高风险场景可在脱敏后插入 `Semantic Caller`，用 GraphRAG 做补充清洗与召回增强。</Typography.Text>
+          <Typography.Text>3. 规则收益与案例沉淀最终由 `Evolver` 回写知识层，用于后续规则演进。</Typography.Text>
         </Space>
       </Card>
     </div>

@@ -8,7 +8,7 @@ export function NotFoundPage() {
     <Result
       status="404"
       title="页面不存在"
-      subTitle="当前路由不存在或尚未开放。"
+      subTitle="当前页面不存在，或该功能尚未开放。"
       extra={
         <Button type="primary" onClick={() => navigate("/")}>
           返回工作台

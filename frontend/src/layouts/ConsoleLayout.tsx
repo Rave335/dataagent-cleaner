@@ -1,9 +1,4 @@
-import {
-  LogoutOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
-  UserOutlined
-} from "@ant-design/icons";
+import { LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined, UserOutlined } from "@ant-design/icons";
 import { Avatar, Button, Dropdown, Layout, Menu, Space, Typography, message } from "antd";
 import { useMemo, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -13,6 +8,12 @@ import { logout } from "@/services/api/auth";
 import { useAuthStore } from "@/stores/auth";
 
 const { Header, Sider, Content } = Layout;
+
+const ROLE_LABELS: Record<string, string> = {
+  admin: "管理员",
+  operator: "操作员",
+  viewer: "观察者",
+};
 
 export function ConsoleLayout() {
   const [collapsed, setCollapsed] = useState(false);
@@ -30,7 +31,7 @@ export function ConsoleLayout() {
   const menuItems = NAVIGATION_ITEMS.map((item) => ({
     key: item.key,
     icon: item.icon,
-    label: <Link to={item.path}>{item.label}</Link>
+    label: <Link to={item.path}>{item.label}</Link>,
   }));
 
   const handleLogout = async () => {
@@ -58,7 +59,7 @@ export function ConsoleLayout() {
         <div className="app-brand">
           <div className="app-brand-mark">DA</div>
           {!collapsed ? (
-            <div>
+            <div className="app-brand-copy">
               <Typography.Title level={5} style={{ margin: 0 }}>
                 DataAgent
               </Typography.Title>
@@ -70,16 +71,19 @@ export function ConsoleLayout() {
       </Sider>
       <Layout>
         <Header className="app-header">
-          <Space>
+          <Space className="app-header-left" align="start">
             <Button
               type="text"
               icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
               onClick={() => setCollapsed((value) => !value)}
             />
-            <div>
-              <Typography.Text strong>企业数据清洗控制台</Typography.Text>
-              <br />
-              <Typography.Text type="secondary">LangGraph + Rules + GraphRAG</Typography.Text>
+            <div className="app-header-copy">
+              <Typography.Text strong className="app-header-title">
+                多 Agent 数据清洗平台
+              </Typography.Text>
+              <Typography.Text type="secondary" className="app-header-subtitle">
+                LangGraph + 规则引擎 + GraphRAG
+              </Typography.Text>
             </div>
           </Space>
           <Dropdown
@@ -89,9 +93,9 @@ export function ConsoleLayout() {
                   key: "logout",
                   icon: <LogoutOutlined />,
                   label: "退出登录",
-                  onClick: handleLogout
-                }
-              ]
+                  onClick: handleLogout,
+                },
+              ],
             }}
             trigger={["click"]}
           >
@@ -99,7 +103,7 @@ export function ConsoleLayout() {
               <Space>
                 <Avatar icon={<UserOutlined />} />
                 <span>{username || "未登录"}</span>
-                <Typography.Text type="secondary">{role || "viewer"}</Typography.Text>
+                <Typography.Text type="secondary">{role ? ROLE_LABELS[role] ?? role : "观察者"}</Typography.Text>
               </Space>
             </Button>
           </Dropdown>

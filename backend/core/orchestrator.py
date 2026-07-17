@@ -96,6 +96,7 @@ class CleaningOrchestrator:
         execution_engine: str | None = None,
         workflow_name: str | None = "default_clean_flow",
         dataset_id: str | None = None,
+        confirmed_rules: list[dict[str, Any]] | None = None,
     ) -> CleaningGraphState:
         selected_workflow = workflow_name or "default_clean_flow"
         state = initial_state(
@@ -107,6 +108,7 @@ class CleaningOrchestrator:
             execution_engine=execution_engine,
             workflow_name=selected_workflow,
             dataset_id=dataset_id,
+            confirmed_rules=confirmed_rules,
         )
         graph = self._get_graph(selected_workflow)
         return await graph.ainvoke(state)
@@ -155,6 +157,9 @@ class CleaningOrchestrator:
             "return_dataframe": True,
             "workflow": state.get("workflow_name"),
         }
+        confirmed_rules = state.get("confirmed_rules")
+        if confirmed_rules:
+            payload["rules"] = confirmed_rules
         result = await self.rule_caller.run(payload, self._context(state))
         state["rule_result"] = self._without_dataframe(result.output)
         self._update_dataframe_from_output(state, result.output)

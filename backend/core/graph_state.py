@@ -15,6 +15,7 @@ class CleaningGraphState(TypedDict, total=False):
     output_path: str | None
     file_type: str | None
     execution_engine: str | None
+    confirmed_rules: list[dict[str, Any]] | None
     original_dataframe: pd.DataFrame | None
     dataframe: pd.DataFrame | None
     profile: dict[str, Any]
@@ -36,6 +37,7 @@ def initial_state(
     execution_engine: str | None = None,
     workflow_name: str | None = "default_clean_flow",
     dataset_id: str | None = None,
+    confirmed_rules: list[dict[str, Any]] | None = None,
 ) -> CleaningGraphState:
     return {
         "task_id": task_id,
@@ -45,6 +47,7 @@ def initial_state(
         "output_path": output_path,
         "file_type": file_type,
         "execution_engine": execution_engine,
+        "confirmed_rules": confirmed_rules,
         "original_dataframe": dataframe.copy(deep=True) if isinstance(dataframe, pd.DataFrame) else None,
         "dataframe": dataframe,
         "errors": [],

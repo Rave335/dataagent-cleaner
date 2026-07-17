@@ -5,7 +5,10 @@ import type {
   CleaningPlanResponse,
   CleaningTaskRead,
   CleaningTaskSummary,
+  ConfirmRulesPayload,
+  ConfirmRulesResponse,
   PreviewConfirmResponse,
+  RuleSuggestion,
   UploadPreviewRead
 } from "@/types/api";
 
@@ -22,6 +25,13 @@ export interface PreviewCleaningPayload {
   workflowName: string;
   outputFormat: string;
   assistantPlan?: CleaningPlan | null;
+}
+
+export interface PreviewWithRulesPayload {
+  file: File;
+  workflowName: string;
+  outputFormat: string;
+  confirmedRules: RuleSuggestion[];
 }
 
 export function listCleaningTasks(): Promise<CleaningTaskSummary[]> {
@@ -61,4 +71,17 @@ export function previewCleaning(payload: PreviewCleaningPayload): Promise<Upload
 
 export function confirmPreview(previewId: string): Promise<PreviewConfirmResponse> {
   return unwrapData(http.post(`/cleaning/confirm/${previewId}`));
+}
+
+export function confirmRules(payload: ConfirmRulesPayload): Promise<ConfirmRulesResponse> {
+  return unwrapData(http.post("/cleaning/confirm-rules", payload));
+}
+
+export function previewWithRules(payload: PreviewWithRulesPayload): Promise<UploadPreviewRead> {
+  const formData = new FormData();
+  formData.append("workflow_name", payload.workflowName);
+  formData.append("output_format", payload.outputFormat);
+  formData.append("confirmed_rules_json", JSON.stringify(payload.confirmedRules));
+  formData.append("file", payload.file);
+  return unwrapData(http.post("/cleaning/preview-with-rules", formData));
 }

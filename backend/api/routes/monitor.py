@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.auth import AuthenticatedUser, require_permission
-from backend.api.dependencies import get_db_session, get_redis_client
+from backend.api.dependencies import get_db_session, get_redis_client, is_redis_temporarily_unavailable
 from backend.data_engine.lake_io import LakeIO
 from backend.models.db_models import ExecutionLog, QualityReport
 from backend.models.schemas import (
@@ -72,6 +72,8 @@ async def task_events(
     user: AuthenticatedUser = Depends(require_permission("monitor:read")),
 ) -> ApiResponse:
     del user
+    if is_redis_temporarily_unavailable():
+        return ApiResponse(data={"task_id": task_id, "events": []})
     redis_client = await get_redis_client()
     events = await redis_client.lrange(f"dataagent:task:{task_id}:events", 0, 200)
     return ApiResponse(data={"task_id": task_id, "events": events})

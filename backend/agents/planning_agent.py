@@ -228,20 +228,26 @@ class PlanningAgent(BaseAgent):
         if self.prompt_path.exists():
             return self.prompt_path.read_text(encoding="utf-8")
         return (
-            "You are a senior data cleaning planning assistant.\n"
-            "User goal:\n{user_goal}\n\n"
-            "Workflow:\n{workflow_name}\n\n"
-            "File name: {file_name}\n"
-            "File type: {file_type}\n"
-            "Output format: {output_format}\n"
-            "Source type: {source_type}\n"
-            "Columns: {columns}\n"
-            "Row count: {row_count}\n"
-            "Conversation:\n{messages}\n\n"
-            "Retrieved knowledge:\n{rag_context}\n\n"
-            "Sample rows:\n{sample}\n\n"
-            "Return JSON only with keys: assistant_message, plan.\n"
-            "Plan must include: workflow_name, output_format, source_type, target_columns, cleaning_goals, quality_checks, rule_suggestions, follow_up_questions, execution_notes, sample_observations, risk_level, enable_semantic_repair, requires_confirmation, conversation_summary.\n"
+            "???????????????????????????????????\n"
+            "???????????? JSON????????????\n\n"
+            "?????\n{user_goal}\n\n"
+            "????\n{workflow_name}\n\n"
+            "????\n{file_name}\n"
+            "?????\n{file_type}\n"
+            "???????\n{output_format}\n"
+            "??????\n{source_type}\n"
+            "???\n{columns}\n"
+            "?????\n{row_count}\n"
+            "?????\n{messages}\n\n"
+            "???????\n{rag_context}\n\n"
+            "?????\n{sample}\n\n"
+            "?????\n"
+            "1. ????? JSON????????????\n"
+            "2. assistant_message ????????????????????????????????\n"
+            "3. plan ????????????????????????\n"
+            "4. follow_up_questions ??? 3 ????\n"
+            "5. risk_level ??? low?medium ? high?\n"
+            "6. enable_semantic_repair ? requires_confirmation ???????\n"
         )
 
     @trace_llm_call(name="planning_agent.llm_call", metadata={"agent": "planning_agent"})
@@ -256,15 +262,19 @@ class PlanningAgent(BaseAgent):
         from openai import AsyncOpenAI
 
         client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-        response = await client.chat.completions.create(
-            model=model,
-            temperature=0.2,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": "You produce JSON only."},
-                {"role": "user", "content": prompt},
-            ],
-        )
+        try:
+            response = await client.chat.completions.create(
+                model=model,
+                temperature=0.2,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": "You produce JSON only."},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+        except Exception as exc:
+            self.logger.exception("DeepSeek call failed")
+            raise RuntimeError(f"DeepSeek call failed: {exc}") from exc
         return response.choices[0].message.content or "{}"
 
     @staticmethod
@@ -618,21 +628,25 @@ class PlanningAgent(BaseAgent):
         return f"用户目标：{user_goal}；最近上下文：{turns}"
 
     @staticmethod
+    def _contains_cjk(text: str) -> bool:
+        return any("一" <= character <= "鿿" for character in text)
+
+    @staticmethod
     def _build_assistant_message(file_name: str | None, row_count: int | None, plan: dict[str, Any], knowledge_context: str | None) -> str:
-        prefix = "我已经根据你的需求生成了一个初始清洗方案。"
+        prefix = "??????????????????"
         if file_name:
-            prefix = f"我已经结合文件 {file_name} 生成了一版清洗方案。"
-        sample_note = f" 当前样本规模约 {row_count} 行。" if row_count is not None else ""
-        semantic_note = " 建议启用语义修复。" if plan.get("enable_semantic_repair") else " 可以先走规则驱动。"
-        risk_note = f" 风险等级为 {plan.get('risk_level', 'medium')}。"
+            prefix = f"?????? {file_name} ??????????"
+        sample_note = f" ????? {row_count} ??" if row_count is not None else ""
+        semantic_note = " ?????????" if plan.get("enable_semantic_repair") else " ?????????"
+        risk_note = f" ????? {plan.get('risk_level', 'medium')}?"
         follow_up = plan.get("follow_up_questions") or []
-        follow_up_text = f" 还需要确认：{follow_up[0]}" if follow_up else ""
-        knowledge_note = " 我也参考了知识库中的历史经验。" if knowledge_context else ""
+        follow_up_text = f" ??????{follow_up[0]}" if follow_up else ""
+        knowledge_note = " ?????????????" if knowledge_context else ""
         return f"{prefix}{sample_note}{risk_note}{knowledge_note}{semantic_note}{follow_up_text}".strip()
 
     @staticmethod
     def _normalize_assistant_message(parsed: dict[str, Any], plan: dict[str, Any], file_name: str | None, row_count: int | None) -> str:
         assistant_message = str(parsed.get("assistant_message") or "").strip()
-        if assistant_message:
+        if assistant_message and PlanningAgent._contains_cjk(assistant_message):
             return assistant_message
         return PlanningAgent._build_assistant_message(file_name=file_name, row_count=row_count, plan=plan, knowledge_context=None)

@@ -10,11 +10,13 @@ from typing import Any
 
 import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents import AgentContext, PlanningAgent
 from backend.api.auth import AuthenticatedUser, require_permission
-from backend.api.dependencies import get_db_session
+from backend.api.dependencies import get_db_session, is_db_temporarily_unavailable, mark_db_unavailable
+from backend.core.rule_compiler import RuleCompiler
 from backend.models.db_models import TaskStatus
 from backend.models.schemas import (
     ApiResponse,
@@ -34,6 +36,20 @@ from backend.models.service import (
     update_cleaning_task_status,
 )
 from backend.tasks.cleaning_tasks import run_cleaning_workflow
+
+class ConfirmRulesRequest(BaseModel):
+    task_id: str = Field(..., min_length=1)
+    confirmed_rules: list[dict[str, Any]] = Field(default_factory=list)
+    workflow_name: str = Field("default_clean_flow")
+    output_format: str | None = Field(default=None)
+
+
+class ConfirmRulesResponse(BaseModel):
+    task_id: str
+    yaml_path: str
+    rules_count: int
+    confirmed_rules: list[dict[str, Any]]
+
 
 router = APIRouter(prefix="/cleaning", tags=["cleaning"])
 
@@ -70,7 +86,7 @@ def _read_dataframe_from_bytes(content: bytes, file_type: str) -> pd.DataFrame:
         return pd.read_json(pd.io.common.BytesIO(content))
     if file_type == "parquet":
         return pd.read_parquet(pd.io.common.BytesIO(content))
-    raise HTTPException(status_code=400, detail=f"Unsupported preview file type: {file_type}")
+    raise HTTPException(status_code=400, detail=f"不支持的预览文件类型：{file_type}")
 
 
 def _source_type_for_file_type(file_type: str) -> str:
@@ -104,7 +120,7 @@ def _parse_messages_json(messages_json: str | None) -> list[dict[str, str]]:
     try:
         payload = json.loads(messages_json)
     except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid messages_json: {exc}") from exc
+        raise HTTPException(status_code=400, detail=f"消息参数 messages_json 无效：{exc}") from exc
     if not isinstance(payload, list):
         raise HTTPException(status_code=400, detail="messages_json must be a JSON array")
 
@@ -115,9 +131,50 @@ def _parse_messages_json(messages_json: str | None) -> list[dict[str, str]]:
         try:
             parsed = CleaningConversationMessage.model_validate(item)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid conversation message: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"对话消息格式无效：{exc}") from exc
         messages.append(parsed.model_dump())
     return messages
+
+
+def _enrich_rule_suggestions(suggestions: list[dict[str, Any]], columns: list[str]) -> list[dict[str, Any]]:
+    """Add params_template and enabled flag to each suggestion for frontend rendering."""
+    action_param_defaults: dict[str, dict[str, Any]] = {
+        "remove_duplicates": {"subset": [], "keep": "first"},
+        "deduplicate": {"subset": [], "keep": "first"},
+        "fill_null": {"columns": [], "value": ""},
+        "fillna": {"columns": [], "value": ""},
+        "trim_whitespace": {"columns": []},
+        "standardize_date": {"columns": [], "format": "%Y-%m-%d"},
+        "datetime_format": {"columns": [], "format": "%Y-%m-%d"},
+        "normalize_phone": {"column": "", "country_code": "+86"},
+        "mask_pii": {"columns": [], "method": "hash"},
+        "validate_regex": {"column": "", "pattern": ""},
+        "cast_type": {"column": "", "dtype": ""},
+        "drop_rows": {"condition": ""},
+    }
+    enriched: list[dict[str, Any]] = []
+    for suggestion in suggestions:
+        rule_type = str(suggestion.get("rule_type") or "").strip().lower()
+        if not rule_type:
+            continue
+        target = suggestion.get("target_columns") or suggestion.get("target_columns_") or []
+        if isinstance(target, str):
+            target = [target]
+        params = dict(suggestion.get("params_template") or suggestion.get("params") or {})
+        if not params and rule_type in action_param_defaults:
+            params = dict(action_param_defaults[rule_type])
+        if not params.get("columns") and not params.get("column") and target:
+            params["columns"] = target
+        if not params.get("subset") and rule_type in ("remove_duplicates", "deduplicate"):
+            params["subset"] = target or columns[:3]
+        enriched.append({
+            **suggestion,
+            "enabled": suggestion.get("enabled", True),
+            "target_columns": target,
+            "params_template": params,
+            "editable": True,
+        })
+    return enriched
 
 
 def _parse_assistant_plan_json(assistant_plan_json: str | None) -> dict[str, Any] | None:
@@ -126,7 +183,7 @@ def _parse_assistant_plan_json(assistant_plan_json: str | None) -> dict[str, Any
     try:
         payload = json.loads(assistant_plan_json)
     except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid assistant_plan_json: {exc}") from exc
+        raise HTTPException(status_code=400, detail=f"助手计划 assistant_plan_json 无效：{exc}") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="assistant_plan_json must be a JSON object")
     return payload
@@ -188,7 +245,7 @@ async def plan_cleaning(
         context=context,
     )
     if not result.ok:
-        raise HTTPException(status_code=500, detail=result.error or "Planning agent failed")
+        raise HTTPException(status_code=500, detail=result.error or "规划智能体执行失败")
 
     response_payload = {
         "assistant_message": result.output["assistant_message"],
@@ -200,6 +257,10 @@ async def plan_cleaning(
         "row_count": row_count,
         "knowledge_context": result.output.get("knowledge_context"),
     }
+    plan_dict = response_payload["plan"]
+    enriched_rules = _enrich_rule_suggestions(list(plan_dict.rule_suggestions), columns)
+    enriched_plan = CleaningPlanRead.model_validate({**plan_dict.model_dump(), "rule_suggestions": enriched_rules})
+    response_payload["plan"] = enriched_plan
     return ApiResponse(data=CleaningPlanResponse.model_validate(response_payload))
 
 
@@ -211,6 +272,8 @@ async def submit_cleaning_task(
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     task = await create_cleaning_task(
         db,
         data_source_id=payload.data_source_id,
@@ -333,6 +396,101 @@ async def get_preview(
     return ApiResponse(data=UploadPreviewRead.model_validate(preview_payload))
 
 
+@router.post("/confirm-rules", response_model=ApiResponse)
+async def confirm_rules(
+    payload: ConfirmRulesRequest = Body(...),
+    user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
+) -> ApiResponse:
+    del user
+    compiler = RuleCompiler()
+    rules, yaml_path = compiler.compile_and_persist(
+        suggestions=payload.confirmed_rules,
+        task_id=payload.task_id,
+    )
+    return ApiResponse(data=ConfirmRulesResponse(
+        task_id=payload.task_id,
+        yaml_path=str(yaml_path),
+        rules_count=len(rules),
+        confirmed_rules=rules,
+    ).model_dump())
+
+
+@router.post("/preview-with-rules", response_model=ApiResponse)
+async def preview_with_confirmed_rules(
+    workflow_name: str = Form("default_clean_flow"),
+    output_format: str = Form("parquet"),
+    confirmed_rules_json: str = Form(default="[]"),
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
+) -> ApiResponse:
+    """Preview cleaning results using user-confirmed rules instead of default YAML rules."""
+    del user
+    file_type = _detect_file_type(file.filename)
+    content = await file.read()
+    dataframe = _read_dataframe_from_bytes(content, file_type)
+    normalized_output_format = _normalize_output_format(output_format)
+
+    try:
+        confirmed_rules = json.loads(confirmed_rules_json)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail=f"confirmed_rules_json 无效：{exc}") from exc
+    if not isinstance(confirmed_rules, list):
+        raise HTTPException(status_code=400, detail="confirmed_rules_json must be a JSON array")
+
+    preview_id = str(uuid.uuid4())
+    task_id = str(uuid.uuid4())
+    input_path = _inputs_dir() / f"{preview_id}_{file.filename or 'input.csv'}"
+    input_path.write_bytes(content)
+    output_path = _build_output_path(task_id, normalized_output_format)
+
+    if confirmed_rules:
+        compiler = RuleCompiler()
+        compiled_rules, yaml_path = compiler.compile_and_persist(
+            suggestions=confirmed_rules,
+            task_id=task_id,
+        )
+    else:
+        compiled_rules = []
+        yaml_path = None
+
+    result = await run_cleaning_workflow(
+        task_id=task_id,
+        dataframe=dataframe.copy(),
+        input_path=str(input_path),
+        output_path=output_path,
+        file_type=file_type,
+        workflow_name=workflow_name,
+        persist_state=False,
+        output_format=normalized_output_format,
+        confirmed_rules=compiled_rules if compiled_rules else None,
+    )
+
+    preview_payload = {
+        "preview_id": preview_id,
+        "task_id": task_id,
+        "workflow_name": workflow_name,
+        "output_format": normalized_output_format,
+        "file_name": file.filename or "input.csv",
+        "file_type": file_type,
+        "input_path": str(input_path),
+        "sample_rows": dataframe.head(20).to_dict(orient="records"),
+        "columns": list(dataframe.columns),
+        "total_rows": int(len(dataframe)),
+        "estimated_output_path": result.get("output_path"),
+        "confirmed_rules": confirmed_rules,
+        "compiled_rules_path": str(yaml_path) if yaml_path else None,
+        "rules_count": len(compiled_rules),
+        "preview_summary": {
+            "quality_report": result.get("quality_report"),
+            "node_history": result.get("node_history", []),
+            "errors": result.get("errors", []),
+            "execution_engine": result.get("execution_engine"),
+        },
+    }
+    _write_preview_record(preview_payload)
+    return ApiResponse(data=UploadPreviewRead.model_validate(preview_payload))
+
+
 @router.post("/confirm/{preview_id}", response_model=ApiResponse)
 async def confirm_preview_and_clean(
     preview_id: str,
@@ -341,6 +499,8 @@ async def confirm_preview_and_clean(
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     preview_payload = _load_preview_record(preview_id)
     input_path = Path(str(preview_payload.get("input_path") or ""))
     if not input_path.exists():
@@ -423,7 +583,13 @@ async def list_tasks(
     user: AuthenticatedUser = Depends(require_permission("cleaning:read")),
 ) -> ApiResponse:
     del user
-    tasks = await list_cleaning_tasks(db)
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
+    try:
+        tasks = await list_cleaning_tasks(db)
+    except Exception as exc:
+        mark_db_unavailable(exc, "Cleaning task listing failed")
+        raise HTTPException(status_code=503, detail="数据库暂时不可用") from exc
     return ApiResponse(data=[CleaningTaskSummary.model_validate(item) for item in tasks])
 
 
@@ -434,6 +600,8 @@ async def get_task(
     user: AuthenticatedUser = Depends(require_permission("cleaning:read")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     task = await get_cleaning_task(db, uuid.UUID(task_id))
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")

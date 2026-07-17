@@ -5,12 +5,23 @@ import asyncio
 import pandas as pd
 
 from backend.core import CleaningOrchestrator, MetaAgent
+from backend.data_engine.rule_engine import RuleEngine
 
 
 def test_meta_agent_loads_workflow() -> None:
     meta = MetaAgent()
     workflow = meta.load_workflow("default_clean_flow", refresh=True)
+
     assert workflow.entry_point == "profiler"
+    assert [node.name for node in workflow.topology] == [
+        "profiler",
+        "rule_caller",
+        "sanitizer",
+        "validator",
+        "semantic_caller",
+        "evolver",
+    ]
+    assert workflow.semantic_policy.insert_after == "sanitizer"
     assert "evolver" in workflow.node_names
 
 
@@ -19,8 +30,8 @@ def test_orchestrator_runs_smoke_workflow() -> None:
     orchestrator = CleaningOrchestrator(meta_agent=meta)
     df = pd.DataFrame(
         [
-            {"email": "a@example.com", "phone": "13800000001", "name": "Alice"},
-            {"email": "a@example.com", "phone": "13800000001", "name": " Alice "},
+            {"email": "a@example.com", "phone": "13800000001", "name": "Alice", "id_card": "110101199001011234"},
+            {"email": "a@example.com", "phone": "13800000001", "name": " Alice ", "id_card": "110101199001011234"},
         ]
     )
 
@@ -32,6 +43,7 @@ def test_orchestrator_runs_smoke_workflow() -> None:
             dataset_id="smoke_dataset",
         )
     )
+
     assert [item["node"] for item in state["node_history"]] == [
         "profiler",
         "rule_caller",
@@ -40,3 +52,101 @@ def test_orchestrator_runs_smoke_workflow() -> None:
         "evolver",
     ]
     assert state["quality_report"]["overall_score"] > 0
+
+
+def test_rule_validation_happens_before_sanitization() -> None:
+    meta = MetaAgent()
+    orchestrator = CleaningOrchestrator(meta_agent=meta)
+    df = pd.DataFrame(
+        [
+            {
+                "email": "alice@example.com",
+                "phone": "13800000001",
+                "name": " Alice ",
+                "id_card": "110101199001011234",
+            },
+            {
+                "email": "alice@example.com",
+                "phone": "13800000001",
+                "name": "Alice",
+                "id_card": "110101199001011234",
+            },
+            {
+                "email": "bad-email",
+                "phone": "13900000002",
+                "name": "Bob",
+                "id_card": "110101199001011235",
+            },
+        ]
+    )
+
+    state = asyncio.run(
+        orchestrator.run(
+            task_id="smoke-order-test",
+            dataframe=df,
+            workflow_name="default_clean_flow",
+            dataset_id="smoke_dataset",
+        )
+    )
+
+    cleaned_df = state["dataframe"]
+    sanitizer_columns = [item["column"] for item in state.get("sanitizer_result", {}).get("report", [])]
+
+    assert cleaned_df is not None
+    assert len(cleaned_df) == 2
+    assert "email_invalid" in cleaned_df.columns
+    assert int(cleaned_df["email_invalid"].sum()) == 1
+    assert "email" in sanitizer_columns
+    assert "phone" in sanitizer_columns
+    assert cleaned_df["email"].astype(str).str.contains("@").sum() == 0
+
+
+
+def test_standardize_date_supports_common_formats() -> None:
+    engine = RuleEngine()
+    df = pd.DataFrame(
+        {
+            "created_at": [
+                "2026/01/05",
+                "2026-1-6",
+                "1/7/2026",
+                "2026年01月08日",
+                "20260109",
+                "2026-13-40",
+                None,
+            ]
+        }
+    )
+
+    result = engine.execute(
+        df,
+        rules=[
+            {
+                "name": "normalize_created_date",
+                "action": "standardize_date",
+                "params": {
+                    "columns": ["created_at"],
+                    "format": "%Y-%m-%d",
+                    "input_formats": [
+                        "%Y-%m-%d",
+                        "%Y/%m/%d",
+                        "%m/%d/%Y",
+                        "%Y年%m月%d日",
+                        "%Y.%m.%d",
+                        "%Y%m%d",
+                    ],
+                },
+            }
+        ],
+    )
+
+    normalized = result.dataframe["created_at"].tolist()
+    assert normalized[:5] == [
+        "2026-01-05",
+        "2026-01-06",
+        "2026-01-07",
+        "2026-01-08",
+        "2026-01-09",
+    ]
+    assert pd.isna(normalized[5])
+    assert pd.isna(normalized[6])

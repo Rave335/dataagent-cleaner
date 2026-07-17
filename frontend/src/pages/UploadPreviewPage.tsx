@@ -30,13 +30,15 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { PageIntro } from "@/components/common/PageIntro";
+import { RuleConfirmationPanel } from "@/components/cleaning/RuleConfirmationPanel";
 import { DiffTable } from "@/components/preview/DiffTable";
 import { WorkflowGraph, type WorkflowNodeState } from "@/components/workflow/WorkflowGraph";
-import { confirmPreview, planCleaning, previewCleaning } from "@/services/api/cleaning";
+import { confirmPreview, planCleaning, previewCleaning, previewWithRules } from "@/services/api/cleaning";
 import type {
   CleaningConversationMessage,
   CleaningPlan,
   CleaningPlanResponse,
+  RuleSuggestion,
   UploadPreviewRead
 } from "@/types/api";
 import { getErrorMessage } from "@/utils/errors";
@@ -66,6 +68,7 @@ export function UploadPreviewPage() {
   const [planResponse, setPlanResponse] = useState<CleaningPlanResponse | null>(null);
   const [assistantPlan, setAssistantPlan] = useState<CleaningPlan | null>(null);
   const [previewData, setPreviewData] = useState<UploadPreviewRead | null>(null);
+  const [confirmedRules, setConfirmedRules] = useState<RuleSuggestion[] | null>(null);
   const navigate = useNavigate();
 
   const planMutation = useMutation({
@@ -75,6 +78,8 @@ export function UploadPreviewPage() {
       setAssistantPlan(payload.plan);
       setWorkflowName(payload.plan.workflow_name);
       setOutputFormat(payload.plan.output_format);
+      setConfirmedRules(null);
+      setPreviewData(null);
       setMessages((current) => [...current, { role: "assistant", content: payload.assistant_message }]);
       message.success("方案已生成");
     },
@@ -88,6 +93,17 @@ export function UploadPreviewPage() {
     onSuccess: (payload) => {
       setPreviewData(payload);
       message.success("预览已生成");
+    },
+    onError: (error) => {
+      message.error(getErrorMessage(error));
+    }
+  });
+
+  const previewWithRulesMutation = useMutation({
+    mutationFn: previewWithRules,
+    onSuccess: (payload) => {
+      setPreviewData(payload);
+      message.success(`预览已生成，应用了 ${payload.rules_count || 0} 条规则`);
     },
     onError: (error) => {
       message.error(getErrorMessage(error));
@@ -136,6 +152,20 @@ export function UploadPreviewPage() {
       workflowName,
       outputFormat,
       messages: nextMessages
+    });
+  };
+
+  const handleConfirmRules = (rules: RuleSuggestion[]) => {
+    if (!selectedFile) {
+      message.error("请先上传待清洗文件");
+      return;
+    }
+    setConfirmedRules(rules);
+    previewWithRulesMutation.mutate({
+      file: selectedFile,
+      workflowName,
+      outputFormat,
+      confirmedRules: rules,
     });
   };
 
@@ -296,20 +326,14 @@ export function UploadPreviewPage() {
                 <div className="plan-section">
                   <Typography.Text strong>规则建议</Typography.Text>
                   {assistantPlan.rule_suggestions.length > 0 ? (
-                    <List
-                      size="small"
-                      dataSource={assistantPlan.rule_suggestions}
-                      renderItem={(item) => (
-                        <List.Item>
-                          <Space direction="vertical" size={2}>
-                            <Typography.Text strong>{String(item.rule_name || "unnamed_rule")}</Typography.Text>
-                            <Typography.Text type="secondary">{String(item.reason || "--")}</Typography.Text>
-                          </Space>
-                        </List.Item>
-                      )}
+                    <RuleConfirmationPanel
+                      suggestions={assistantPlan.rule_suggestions}
+                      columns={planResponse?.columns || assistantPlan.target_columns || []}
+                      onConfirm={handleConfirmRules}
+                      loading={previewWithRulesMutation.isPending}
                     />
                   ) : (
-                    <Typography.Text type="secondary">当前没有额外规则建议。</Typography.Text>
+                    <Typography.Text type="secondary">当前没有额外规则建议，可直接生成预览。</Typography.Text>
                   )}
                 </div>
 
@@ -343,14 +367,24 @@ export function UploadPreviewPage() {
                   />
                 ) : null}
 
+                {assistantPlan.rule_suggestions.length > 0 && !confirmedRules ? (
+                  <Alert
+                    style={{ marginTop: 12 }}
+                    type="info"
+                    showIcon
+                    message="建议先在上方确认/调整规则，确认后会自动生成预览。也可以直接点下方按钮跳过规则确认。"
+                  />
+                ) : null}
                 <Button
-                  type="primary"
+                  type={confirmedRules ? "default" : "primary"}
                   icon={<PlayCircleOutlined />}
                   style={{ marginTop: 16 }}
                   loading={previewMutation.isPending}
                   onClick={handlePreview}
                 >
-                  按当前方案生成预览
+                  {confirmedRules
+                    ? "跳过规则使用默认配置生成预览"
+                    : "按当前方案生成预览"}
                 </Button>
               </Card>
 

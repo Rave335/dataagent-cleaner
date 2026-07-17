@@ -115,15 +115,19 @@ class SemanticCallerAgent(BaseAgent):
         from openai import AsyncOpenAI
 
         client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-        response = await client.chat.completions.create(
-            model=model,
-            temperature=0.1,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": "You produce JSON only."},
-                {"role": "user", "content": prompt},
-            ],
-        )
+        try:
+            response = await client.chat.completions.create(
+                model=model,
+                temperature=0.1,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": "You produce JSON only."},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+        except Exception as exc:
+            self.logger.exception("DeepSeek call failed")
+            raise RuntimeError(f"DeepSeek call failed: {exc}") from exc
         return response.choices[0].message.content or "{}"
 
     @staticmethod

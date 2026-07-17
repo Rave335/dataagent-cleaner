@@ -6,9 +6,9 @@ import asyncio
 import uuid
 from typing import Any
 
+from backend.agents import AgentContext, EvolverAgent
 from backend.common.logger import get_logger
 from backend.core import MetaAgent
-from backend.core.meta_agent import WorkflowDefinition
 from backend.knowledge.graph_rag import GraphRAG
 from backend.tasks.celery_app import celery_app
 
@@ -20,10 +20,32 @@ _graph_rag = GraphRAG()
 async def _run_evolution_async() -> dict[str, Any]:
     meta_agent = MetaAgent()
     workflow = meta_agent.load_workflow("default_clean_flow")
+    evolver = EvolverAgent(memory=None)
+    context = AgentContext(
+        task_id=f"bootstrap:{uuid.uuid4()}",
+        dataset_id="bootstrap_dataset",
+        workflow_name=workflow.workflow_name,
+    )
+    result = await evolver.run(
+        payload={
+            "dataset_id": "bootstrap_dataset",
+            "profile": {
+                "columns": {},
+                "row_count": 0,
+                "quality": {},
+            },
+            "rule_result": {"results": []},
+            "sanitizer_result": {"report": []},
+            "semantic_result": {"results": []},
+            "quality_report": {},
+        },
+        context=context,
+    )
     return {
         "workflow_name": workflow.workflow_name,
         "engine_policy": workflow.engine_policy,
         "semantic_policy": workflow.semantic_policy.__dict__,
+        "evolver_result": result.output,
         "status": "ok",
     }
 
@@ -47,13 +69,17 @@ def update_knowledge_graph() -> dict[str, Any]:
             "node_names": list(workflow.node_names),
             "entry_point": workflow.entry_point,
         }
-        _graph_rag.index_case(
-            case_id=f"graph-update:{uuid.uuid4()}",
-            task_id=f"graph-update:{uuid.uuid4()}",
-            summary=f"Workflow snapshot: {graph_state}",
-            metadata={"kind": "workflow_snapshot"},
-        )
-        return {"status": "ok", "graph_state": graph_state}
+        try:
+            _graph_rag.index_case(
+                case_id=f"graph-update:{uuid.uuid4()}",
+                task_id=f"graph-update:{uuid.uuid4()}",
+                summary=f"Workflow snapshot: {graph_state}",
+                metadata={"kind": "workflow_snapshot"},
+            )
+            return {"status": "ok", "graph_state": graph_state, "indexed": True}
+        except Exception as exc:
+            logger.warning("Knowledge graph update degraded: %s", exc)
+            return {"status": "degraded", "graph_state": graph_state, "indexed": False, "warning": str(exc)}
     except Exception as exc:
         logger.exception("update_knowledge_graph failed")
         raise exc

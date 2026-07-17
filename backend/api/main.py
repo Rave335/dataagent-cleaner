@@ -2,26 +2,47 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from backend.api.dependencies import AsyncSessionLocal, close_resources, increment_rate_limit
-from backend.api.routes import auth_router, cleaning_router, data_sources_router, health_router, monitor_router, rules_router
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+from backend.api.dependencies import AsyncSessionLocal, close_resources, increment_rate_limit, is_redis_temporarily_unavailable
+from backend.api.routes import (
+    auth_router,
+    cleaning_router,
+    data_sources_router,
+    health_router,
+    knowledge_router,
+    monitor_router,
+    rules_router,
+    users_router,
+)
 from backend.common.logger import setup_logger
 from backend.common.security import decode_access_token, extract_bearer_token
 from backend.common.tracing import init_langfuse
 from backend.models.service import create_api_audit_log
 
-load_dotenv()
-
 logger = setup_logger("dataagent", os.getenv("APP_LOG_LEVEL", "INFO"))
-AUDIT_EXCLUDED_PATHS = {"/docs", "/redoc", "/openapi.json", "/metrics"}
+AUDIT_EXCLUDED_PATHS = {"/docs", "/redoc", "/openapi.json", "/metrics", "/health"}
 RATE_LIMIT_EXCLUDED_PATHS = {"/health", "/metrics", "/", "/docs", "/redoc", "/openapi.json"}
+_audit_persistence_disabled = False
+
+
+def _cors_origins() -> list[str]:
+    raw_value = os.getenv(
+        "CORS_ALLOW_ORIGINS",
+        "http://127.0.0.1:5173,http://127.0.0.1:5174,http://localhost:5173,http://localhost:5174",
+    )
+    return [item.strip() for item in raw_value.split(",") if item.strip()]
 
 
 def _parse_optional_uuid(value: str | None) -> uuid.UUID | None:
@@ -49,6 +70,65 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins(),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
+)
+
+
+async def _persist_audit_log(
+    *,
+    path: str,
+    method: str,
+    status_code: int,
+    client_ip: str,
+    request_id: str | None,
+    authorization: str | None,
+    query_params: dict[str, str],
+    content_type: str | None,
+    user_agent: str | None,
+) -> None:
+    global _audit_persistence_disabled
+    if _audit_persistence_disabled or is_redis_temporarily_unavailable():
+        return
+
+    claims: dict | None = None
+    token = extract_bearer_token(authorization)
+    if token:
+        try:
+            claims = decode_access_token(token)
+        except Exception:
+            claims = None
+
+    username = claims.get("username") if claims else None
+    user_id_text = claims.get("user_id") if claims else None
+    user_id = _parse_optional_uuid(user_id_text)
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await create_api_audit_log(
+                session,
+                path=path,
+                method=method,
+                status_code=status_code,
+                client_ip=client_ip,
+                username=username,
+                user_id=user_id,
+                user_agent=user_agent,
+                detail={
+                    "request_id": request_id,
+                    "query": query_params,
+                    "content_type": content_type,
+                },
+            )
+    except Exception as exc:
+        _audit_persistence_disabled = True
+        logger.warning("Skipping audit log persistence for %s %s: %s", method, path, exc)
+
 
 @app.middleware("http")
 async def request_context_middleware(request: Request, call_next):
@@ -66,7 +146,7 @@ async def request_context_middleware(request: Request, call_next):
                 status_code=429,
                 content={
                     "code": 429,
-                    "message": f"Rate limit exceeded. Retry in {ttl}s.",
+                    "message": f"请求过于频繁，请在 {ttl} 秒后重试。",
                     "data": {"request_id": request_id},
                 },
                 headers={"X-Request-ID": request_id},
@@ -103,43 +183,29 @@ async def audit_middleware(request: Request, call_next):
             continue_flag = True
 
         if continue_flag:
-            claims: dict | None = None
-            token = extract_bearer_token(request.headers.get("Authorization"))
-            if token:
-                try:
-                    claims = decode_access_token(token)
-                except Exception:
-                    claims = None
-            username = claims.get("username") if claims else None
-            user_id_text = claims.get("user_id") if claims else None
-            user_id = _parse_optional_uuid(user_id_text)
-            try:
-                async with AsyncSessionLocal() as session:
-                    await create_api_audit_log(
-                        session,
-                        path=path,
-                        method=request.method,
-                        status_code=status_code,
-                        client_ip=client_ip,
-                        username=username,
-                        user_id=user_id,
-                        user_agent=request.headers.get("User-Agent"),
-                        detail={
-                            "request_id": request_id,
-                            "query": dict(request.query_params),
-                            "content_type": request.headers.get("Content-Type"),
-                        },
-                    )
-            except Exception as exc:
-                logger.warning("Skipping audit log persistence for %s %s: %s", request.method, path, exc)
+            asyncio.create_task(
+                _persist_audit_log(
+                    path=path,
+                    method=request.method,
+                    status_code=status_code,
+                    client_ip=client_ip,
+                    request_id=request_id,
+                    authorization=request.headers.get("Authorization"),
+                    query_params=dict(request.query_params),
+                    content_type=request.headers.get("Content-Type"),
+                    user_agent=request.headers.get("User-Agent"),
+                )
+            )
 
 
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(cleaning_router)
 app.include_router(data_sources_router)
+app.include_router(users_router)
 app.include_router(monitor_router)
 app.include_router(rules_router)
+app.include_router(knowledge_router)
 
 
 @app.get("/")

@@ -10,6 +10,7 @@ export interface AuthState {
   username: string | null;
   role: string | null;
   userId: string | null;
+  sessionId: string | null;
   setSession: (payload: AuthTokenPayload) => void;
   clearSession: () => void;
 }
@@ -21,19 +22,21 @@ function readPersistedState(): Omit<AuthState, "setSession" | "clearSession"> {
       refreshToken: null,
       username: null,
       role: null,
-      userId: null
+      userId: null,
+      sessionId: null
     };
   }
   try {
     const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
     if (!raw) {
       return {
-        accessToken: null,
-        refreshToken: null,
-        username: null,
-        role: null,
-        userId: null
-      };
+      accessToken: null,
+      refreshToken: null,
+      username: null,
+      role: null,
+      userId: null,
+      sessionId: null
+    };
     }
     const parsed = JSON.parse(raw) as Record<string, string | null>;
     return {
@@ -41,7 +44,8 @@ function readPersistedState(): Omit<AuthState, "setSession" | "clearSession"> {
       refreshToken: parsed.refreshToken ?? null,
       username: parsed.username ?? null,
       role: parsed.role ?? null,
-      userId: parsed.userId ?? null
+      userId: parsed.userId ?? null,
+      sessionId: parsed.sessionId ?? null
     };
   } catch {
     return {
@@ -49,7 +53,8 @@ function readPersistedState(): Omit<AuthState, "setSession" | "clearSession"> {
       refreshToken: null,
       username: null,
       role: null,
-      userId: null
+      userId: null,
+      sessionId: null
     };
   }
 }
@@ -65,7 +70,8 @@ function persistState(state: Omit<AuthState, "setSession" | "clearSession">): vo
       refreshToken: state.refreshToken,
       username: state.username,
       role: state.role,
-      userId: state.userId
+      userId: state.userId,
+      sessionId: state.sessionId
     })
   );
 }
@@ -84,12 +90,13 @@ export const useAuthStore = create<AuthState>((set) => ({
   setSession: (payload) =>
     set(() => {
       const nextState = {
-        accessToken: payload.access_token,
-        refreshToken: payload.refresh_token,
-        username: payload.username,
-        role: payload.role,
-        userId: payload.user_id ?? null
-      };
+      accessToken: payload.access_token,
+      refreshToken: payload.refresh_token,
+      username: payload.username,
+      role: payload.role,
+      userId: payload.user_id ?? null,
+      sessionId: payload.session_id ?? null
+    };
       persistState(nextState);
       return nextState;
     }),
@@ -101,7 +108,8 @@ export const useAuthStore = create<AuthState>((set) => ({
         refreshToken: null,
         username: null,
         role: null,
-        userId: null
+        userId: null,
+        sessionId: null
       };
     })
 }));

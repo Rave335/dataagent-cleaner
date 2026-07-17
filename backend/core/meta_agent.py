@@ -1,4 +1,4 @@
-"""Workflow-aware meta agent for planning execution from YAML definitions."""
+"""工作流感知的主agent，用于从YAML定义进行规划执行."""
 
 from __future__ import annotations
 

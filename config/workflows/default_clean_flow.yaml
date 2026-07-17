@@ -1,5 +1,5 @@
 workflow_name: default_clean_flow
-description: "Standard data cleaning pipeline: profile → sanitize → rule → validate"
+description: "Standard data cleaning pipeline: profile -> rule -> sanitize -> validate -> evolve"
 entry_point: profiler
 
 engine_policy:
@@ -10,18 +10,20 @@ engine_policy:
 
 topology:
   - node: profiler
-    next: sanitizer
-  - node: sanitizer
     next: rule_caller
   - node: rule_caller
+    next: sanitizer
+  - node: sanitizer
     next: validator
   - node: validator
+    next: evolver
   - node: semantic_caller
+    next: validator
   - node: evolver
 
 semantic_policy:
   enabled: false
-  insert_after: rule_caller
+  insert_after: sanitizer
   semantic_node: semantic_caller
   enable_when:
     risk_level:

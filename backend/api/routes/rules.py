@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.auth import AuthenticatedUser, require_permission
-from backend.api.dependencies import get_db_session
+from backend.api.dependencies import get_db_session, is_db_temporarily_unavailable, mark_db_unavailable
 from backend.models.db_models import RuleVersion
 from backend.models.schemas import ApiResponse, RuleVersionCreate, RuleVersionRead
 
@@ -23,7 +23,13 @@ async def list_rules(
     user: AuthenticatedUser = Depends(require_permission("rules:read")),
 ) -> ApiResponse:
     del user
-    result = await db.execute(select(RuleVersion).order_by(RuleVersion.created_at.desc()))
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
+    try:
+        result = await db.execute(select(RuleVersion).order_by(RuleVersion.created_at.desc()))
+    except Exception as exc:
+        mark_db_unavailable(exc, "Rule listing failed")
+        raise HTTPException(status_code=503, detail="数据库暂时不可用") from exc
     rules = [RuleVersionRead.model_validate(item) for item in result.scalars().all()]
     return ApiResponse(data=rules)
 
@@ -35,6 +41,8 @@ async def create_rule_version(
     user: AuthenticatedUser = Depends(require_permission("rules:manage")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     next_version_result = await db.execute(
         select(RuleVersion)
         .where(RuleVersion.rule_name == payload.rule_name)
@@ -64,6 +72,8 @@ async def get_rule_versions(
     user: AuthenticatedUser = Depends(require_permission("rules:read")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     result = await db.execute(
         select(RuleVersion).where(RuleVersion.rule_name == rule_name).order_by(RuleVersion.version.desc())
     )
@@ -78,6 +88,8 @@ async def activate_rule_version(
     user: AuthenticatedUser = Depends(require_permission("rules:manage")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     rule = await db.get(RuleVersion, uuid.UUID(rule_id))
     if rule is None:
         raise HTTPException(status_code=404, detail="Rule version not found")
@@ -96,6 +108,8 @@ async def deactivate_rule_version(
     user: AuthenticatedUser = Depends(require_permission("rules:manage")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     rule = await db.get(RuleVersion, uuid.UUID(rule_id))
     if rule is None:
         raise HTTPException(status_code=404, detail="Rule version not found")
@@ -112,6 +126,8 @@ async def preview_rule(
     user: AuthenticatedUser = Depends(require_permission("rules:manage")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     try:
         yaml.safe_dump(rule_definition, sort_keys=False)
     except Exception as exc:
@@ -126,10 +142,12 @@ async def import_rule_file(
     user: AuthenticatedUser = Depends(require_permission("rules:manage")),
 ) -> ApiResponse:
     del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     try:
         payload = yaml.safe_load(content)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid YAML: {exc}") from exc
+        raise HTTPException(status_code=400, detail=f"YAML 格式无效：{exc}") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Rule YAML must be a mapping")
 

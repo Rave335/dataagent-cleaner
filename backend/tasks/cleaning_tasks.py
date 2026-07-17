@@ -61,6 +61,7 @@ async def run_cleaning_workflow(
     dataset_id: str | None = None,
     persist_state: bool = True,
     output_format: str | None = None,
+    confirmed_rules: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     persistence_errors: list[str] = []
     try:
@@ -103,6 +104,7 @@ async def run_cleaning_workflow(
         execution_engine=selected_engine,
         workflow_name=workflow_name,
         dataset_id=dataset_id,
+        confirmed_rules=confirmed_rules,
     )
 
     cleaned_df = state.get("dataframe")

@@ -31,10 +31,7 @@ class VectorStore:
         self._parent_documents: dict[str, dict[str, Any]] = {}
         self._parent_index_path = self.persist_dir / self.collection_name / "_parent_documents.json"
 
-    def _ensure_collection(self):
-        if self._collection is not None:
-            return self._collection
-
+    def _build_client(self):
         import chromadb
 
         settings = None
@@ -43,14 +40,30 @@ class VectorStore:
             headers = {"Authorization": f"Bearer {self.auth_token}"}
 
         self.persist_dir.mkdir(parents=True, exist_ok=True)
-        self._client = chromadb.HttpClient(host=self.host, port=self.port, settings=settings, headers=headers)
-        self._collection = self._client.get_or_create_collection(name=self.collection_name)
+        return chromadb.HttpClient(host=self.host, port=self.port, settings=settings, headers=headers)
+
+    def _ensure_client(self):
+        if self._client is None:
+            self._client = self._build_client()
+        return self._client
+
+    def _ensure_collection(self):
+        if self._collection is not None:
+            return self._collection
+
+        client = self._ensure_client()
+        self._collection = client.get_or_create_collection(name=self.collection_name)
         self._load_parent_documents()
         return self._collection
 
     def ping(self) -> bool:
         try:
-            self._ensure_collection()
+            client = self._ensure_client()
+            heartbeat = getattr(client, "heartbeat", None)
+            if callable(heartbeat):
+                heartbeat()
+            else:
+                client.list_collections(limit=1)
             return True
         except Exception as exc:
             logger.warning("Chroma connectivity check failed: %s", exc)

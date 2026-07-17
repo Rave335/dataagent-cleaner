@@ -7,6 +7,7 @@ import hmac
 import os
 import secrets
 import uuid
+import base64
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -17,19 +18,31 @@ from backend.common.logger import get_logger
 
 logger = get_logger("security")
 _fernet_instance: Fernet | None = None
+DEFAULT_JWT_EXPIRE_MINUTES = 60
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
-JWT_REFRESH_EXPIRE_MINUTES = int(os.getenv("JWT_REFRESH_EXPIRE_MINUTES", "10080"))
+JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", str(DEFAULT_JWT_EXPIRE_MINUTES)))
+JWT_REFRESH_EXPIRE_MINUTES = int(os.getenv("JWT_REFRESH_EXPIRE_MINUTES", "4320"))
+
+
+def _derive_fernet_key(seed: str) -> bytes:
+    return base64.urlsafe_b64encode(hashlib.sha256(seed.encode()).digest())
 
 
 def _get_fernet() -> Fernet:
     global _fernet_instance
     if _fernet_instance is None:
         key = os.getenv("ENCRYPTION_KEY")
-        if not key:
-            key = Fernet.generate_key().decode()
-            logger.warning("ENCRYPTION_KEY not set, using ephemeral key.")
-        _fernet_instance = Fernet(key.encode() if isinstance(key, str) else key)
+        if key:
+            raw_key = key.encode() if isinstance(key, str) else key
+        else:
+            secret = os.getenv("SECRET_KEY")
+            if secret:
+                logger.warning("ENCRYPTION_KEY not set, deriving a stable key from SECRET_KEY. Set ENCRYPTION_KEY for production.")
+                raw_key = _derive_fernet_key(secret)
+            else:
+                logger.warning("ENCRYPTION_KEY and SECRET_KEY are not set; using ephemeral key.")
+                raw_key = Fernet.generate_key()
+        _fernet_instance = Fernet(raw_key)
     return _fernet_instance
 
 
@@ -82,9 +95,20 @@ def _jwt_secret() -> str:
     if not secret:
         raise ValueError("SECRET_KEY is required for JWT auth.")
     app_env = os.getenv("APP_ENV", "development").lower()
-    if app_env in {"production", "prod"} and len(secret) < 32:
-        raise ValueError("SECRET_KEY must be at least 32 characters in production.")
+    if len(secret) < 32:
+        if app_env in {"development", "dev", "local"}:
+            logger.warning("SECRET_KEY is shorter than 32 characters; authentication remains development-only.")
+        else:
+            raise ValueError("SECRET_KEY must be at least 32 characters in production.")
     return secret
+
+
+def _access_token_expiry_minutes() -> int:
+    app_env = os.getenv("APP_ENV", "development").lower()
+    if app_env in {"development", "dev", "local"} and JWT_EXPIRE_MINUTES > DEFAULT_JWT_EXPIRE_MINUTES:
+        logger.warning("JWT_EXPIRE_MINUTES capped to %s minutes in development.", DEFAULT_JWT_EXPIRE_MINUTES)
+        return DEFAULT_JWT_EXPIRE_MINUTES
+    return JWT_EXPIRE_MINUTES
 
 
 def create_access_token(
@@ -93,7 +117,7 @@ def create_access_token(
     extra_claims: dict[str, Any] | None = None,
 ) -> str:
     now = datetime.now(timezone.utc)
-    expire_delta = timedelta(minutes=expires_minutes or JWT_EXPIRE_MINUTES)
+    expire_delta = timedelta(minutes=expires_minutes or _access_token_expiry_minutes())
     payload: dict[str, Any] = {
         "sub": subject,
         "iat": int(now.timestamp()),

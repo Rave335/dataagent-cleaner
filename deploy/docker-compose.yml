@@ -5,8 +5,9 @@ services:
       dockerfile: deploy/Dockerfile.api
     container_name: dataagent-api
     restart: unless-stopped
+    mem_limit: ${API_MEM_LIMIT:-4g}
     env_file:
-      - ../.env
+      - ${DATAAGENT_ENV_FILE:-../.env}
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dataclean}:${POSTGRES_PASSWORD:-dataclean123}@postgres:5432/${POSTGRES_DB:-dataclean}
       REDIS_URL: redis://redis:6379/0
@@ -49,8 +50,9 @@ services:
       dockerfile: deploy/Dockerfile.worker
     container_name: dataagent-worker
     restart: unless-stopped
+    mem_limit: ${WORKER_MEM_LIMIT:-6g}
     env_file:
-      - ../.env
+      - ${DATAAGENT_ENV_FILE:-../.env}
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dataclean}:${POSTGRES_PASSWORD:-dataclean123}@postgres:5432/${POSTGRES_DB:-dataclean}
       REDIS_URL: redis://redis:6379/0
@@ -83,6 +85,7 @@ services:
     image: postgres:16-alpine
     container_name: dataagent-postgres
     restart: unless-stopped
+    mem_limit: ${POSTGRES_MEM_LIMIT:-4g}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     environment:
@@ -106,6 +109,7 @@ services:
     image: redis:7-alpine
     container_name: dataagent-redis
     restart: unless-stopped
+    mem_limit: ${REDIS_MEM_LIMIT:-2g}
     ports:
       - "6379:6379"
     command: >
@@ -129,6 +133,7 @@ services:
     image: neo4j:5-community
     container_name: dataagent-neo4j
     restart: unless-stopped
+    mem_limit: ${NEO4J_MEM_LIMIT:-10g}
     ports:
       - "${NEO4J_HTTP_PORT:-7474}:7474"
       - "${NEO4J_BOLT_PORT:-7687}:7687"
@@ -156,6 +161,7 @@ services:
     image: chromadb/chroma:latest
     container_name: dataagent-chroma
     restart: unless-stopped
+    mem_limit: ${CHROMA_MEM_LIMIT:-10g}
     ports:
       - "${CHROMA_PORT:-8001}:8000"
     environment:
@@ -166,7 +172,7 @@ services:
     volumes:
       - chroma_data:/chroma/chroma
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8000/api/v1/heartbeat >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/8000' || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 5
@@ -178,6 +184,7 @@ services:
     image: minio/minio:latest
     container_name: dataagent-minio
     restart: unless-stopped
+    mem_limit: ${MINIO_MEM_LIMIT:-4g}
     ports:
       - "${MINIO_API_PORT:-9000}:9000"
       - "${MINIO_CONSOLE_PORT:-9001}:9001"

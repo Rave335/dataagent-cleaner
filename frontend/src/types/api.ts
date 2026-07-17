@@ -11,6 +11,24 @@ export interface AuthTokenPayload {
   username: string;
   role: string;
   user_id?: string | null;
+  session_id?: string | null;
+}
+
+export interface AuthSessionRead {
+  session_id: string;
+  username: string;
+  role: string;
+  user_id?: string | null;
+  client_ip?: string | null;
+  user_agent?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  expires_at?: string | null;
+  current: boolean;
+}
+
+export interface AuthSessionListResponse {
+  items: AuthSessionRead[];
 }
 
 export interface HealthCheck {
@@ -19,6 +37,100 @@ export interface HealthCheck {
   redis: string;
   neo4j: string;
   chroma: string;
+  minio: string;
+}
+
+export interface RoleRead {
+  id: string;
+  name: string;
+  description?: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RolePermissionRead {
+  id: string;
+  permission: string;
+  created_at: string;
+}
+
+export interface RoleWithPermissionsRead extends RoleRead {
+  permissions: string[];
+}
+
+export interface UserAccountRead {
+  id: string;
+  username: string;
+  display_name?: string | null;
+  is_active: boolean;
+  last_login_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  role: RoleRead;
+}
+
+export interface UserRegisterRequest {
+  username: string;
+  password: string;
+  role: string;
+  display_name?: string | null;
+}
+
+export interface UserRegisterResponse {
+  id: string;
+  username: string;
+  display_name?: string | null;
+  role: RoleRead;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserRolePermissionRead {
+  role: string;
+  permissions: string[];
+}
+
+export interface PermissionDescriptorRead {
+  code: string;
+  label: string;
+}
+
+export interface PermissionCatalogRead {
+  items: PermissionDescriptorRead[];
+}
+
+export interface RolePermissionUpdateRequest {
+  permissions: string[];
+}
+
+export interface RolePermissionUpdateResponse {
+  role: string;
+  permissions: string[];
+}
+
+export interface ApiAuditLogSummary {
+  id: string;
+  user_id?: string | null;
+  username?: string | null;
+  path: string;
+  method: string;
+  status_code: number;
+  client_ip?: string | null;
+  created_at: string;
+}
+
+export interface ApiAuditLogRead extends ApiAuditLogSummary {
+  user_agent?: string | null;
+  detail?: Record<string, unknown> | null;
+}
+
+export interface PageResponse<T> {
+  total: number;
+  page: number;
+  page_size: number;
+  items: T[];
 }
 
 export interface DataSourceRead {
@@ -67,6 +179,17 @@ export interface CleaningConversationMessage {
   content: string;
 }
 
+export interface RuleSuggestion {
+  rule_name: string;
+  rule_type: string;
+  reason?: string;
+  target_columns: string[];
+  params_template: Record<string, unknown>;
+  enabled: boolean;
+  editable: boolean;
+  [key: string]: unknown;
+}
+
 export interface CleaningPlan {
   workflow_name: string;
   output_format: string;
@@ -74,7 +197,7 @@ export interface CleaningPlan {
   target_columns: string[];
   cleaning_goals: string[];
   quality_checks: string[];
-  rule_suggestions: Array<Record<string, unknown>>;
+  rule_suggestions: RuleSuggestion[];
   follow_up_questions: string[];
   execution_notes: string[];
   sample_observations: string[];
@@ -104,6 +227,20 @@ export interface UploadPreviewSummary {
   [key: string]: unknown;
 }
 
+export interface ConfirmRulesPayload {
+  task_id: string;
+  confirmed_rules: RuleSuggestion[];
+  workflow_name: string;
+  output_format?: string | null;
+}
+
+export interface ConfirmRulesResponse {
+  task_id: string;
+  yaml_path: string;
+  rules_count: number;
+  confirmed_rules: RuleSuggestion[];
+}
+
 export interface UploadPreviewRead {
   preview_id: string;
   task_id: string;
@@ -117,6 +254,9 @@ export interface UploadPreviewRead {
   total_rows?: number | null;
   estimated_output_path?: string | null;
   assistant_plan?: CleaningPlan | null;
+  confirmed_rules?: RuleSuggestion[] | null;
+  compiled_rules_path?: string | null;
+  rules_count?: number | null;
   preview_summary: UploadPreviewSummary;
 }
 
@@ -209,4 +349,34 @@ export interface RuleActivationResult {
   rule_name: string;
   activated_version?: number;
   deactivated_version?: number;
+}
+
+export interface KnowledgeSearchResult {
+  query: string;
+  generated_queries: string[];
+  reranked_context: KnowledgeContextItem[];
+  prompt_context: string;
+  graph_context: KnowledgeContextItem[];
+  vector_context: KnowledgeContextItem[];
+  services: { neo4j: string; chroma: string };
+  degraded: boolean;
+}
+
+export interface KnowledgeContextItem {
+  source: string;
+  content: string;
+  metadata: Record<string, unknown>;
+  score: number;
+}
+
+export interface GraphNodeItem {
+  labels: string[];
+  properties: Record<string, unknown>;
+}
+
+export interface FieldLineage {
+  field: Record<string, unknown> | null;
+  rules: Record<string, unknown>[];
+  cases: Record<string, unknown>[];
+  datasets: Record<string, unknown>[];
 }

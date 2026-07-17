@@ -1,8 +1,10 @@
 # ========== 环境变量 & 密钥 ==========
 .env
 .env.local
+.env.*
 *.env
 !.env.example
+!.env.production.example
 
 # ========== Python ==========
 __pycache__/
@@ -40,6 +42,9 @@ data/
 *.pt
 *.onnx
 models/
+
+# ========== 运行时数据 ==========
+runtime/
 
 # ========== 日志 ==========
 logs/

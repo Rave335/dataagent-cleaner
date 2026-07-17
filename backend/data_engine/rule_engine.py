@@ -15,6 +15,36 @@ from backend.common.logger import get_logger
 
 logger = get_logger("rule_engine")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+COMMON_DATE_INPUT_FORMATS = (
+    "%Y-%m-%d",
+    "%Y/%m/%d",
+    "%m/%d/%Y",
+    "%Y年%m月%d日",
+    "%Y.%m.%d",
+    "%Y%m%d",
+)
+
+
+def parse_datetime_series(
+    values: pd.Series,
+    input_formats: list[str] | tuple[str, ...] | None = None,
+) -> pd.Series:
+    series = values.astype("string").str.strip()
+    series = series.mask(series.isin(["", "nan", "NaN", "None", "NaT", "<NA>"]), pd.NA)
+    parsed = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
+
+    formats: list[str] = []
+    for fmt in [*(input_formats or []), *COMMON_DATE_INPUT_FORMATS]:
+        if fmt not in formats:
+            formats.append(fmt)
+
+    for fmt in formats:
+        remaining = series.notna() & parsed.isna()
+        if not bool(remaining.any()):
+            break
+        parsed.loc[remaining] = pd.to_datetime(series[remaining], format=fmt, errors="coerce")
+
+    return parsed
 
 
 @dataclass
@@ -168,13 +198,17 @@ class RuleEngine:
     def _standardize_date(self, df: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, int, dict[str, Any]]:
         columns = self._columns(df, params)
         output_format = params.get("format", "%Y-%m-%d")
+        input_formats = params.get("input_formats", [])
+        if isinstance(input_formats, str):
+            input_formats = [input_formats]
         affected = 0
         for col in columns:
-            before = df[col].astype(str)
-            parsed = pd.to_datetime(df[col], errors="coerce")
-            df[col] = parsed.dt.strftime(output_format)
-            affected += int((before != df[col].astype(str)).fillna(False).sum())
-        return df, affected, {"columns": columns, "format": output_format}
+            before = df[col].astype("string")
+            parsed = parse_datetime_series(df[col], input_formats=input_formats)
+            formatted = parsed.dt.strftime(output_format).where(parsed.notna(), pd.NA)
+            df[col] = formatted
+            affected += int((before != df[col].astype("string")).fillna(False).sum())
+        return df, affected, {"columns": columns, "format": output_format, "input_formats": input_formats}
 
     def _validate_regex(self, df: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, int, dict[str, Any]]:
         column = params["column"]

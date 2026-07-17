@@ -11,17 +11,20 @@ const DataSourcesPage = lazy(() => import("@/pages/DataSourcesPage").then((modul
 const KnowledgeGraphPage = lazy(() => import("@/pages/KnowledgeGraphPage").then((module) => ({ default: module.KnowledgeGraphPage })));
 const LoginPage = lazy(() => import("@/pages/LoginPage").then((module) => ({ default: module.LoginPage })));
 const NotFoundPage = lazy(() => import("@/pages/NotFoundPage").then((module) => ({ default: module.NotFoundPage })));
+const AuditLogsPage = lazy(() => import("@/pages/AuditLogsPage").then((module) => ({ default: module.AuditLogsPage })));
 const RuleMarketPage = lazy(() => import("@/pages/RuleMarketPage").then((module) => ({ default: module.RuleMarketPage })));
 const RulesPage = lazy(() => import("@/pages/RulesPage").then((module) => ({ default: module.RulesPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((module) => ({ default: module.SettingsPage })));
+const RolesPage = lazy(() => import("@/pages/RolesPage").then((module) => ({ default: module.RolesPage })));
 const TaskDetailPage = lazy(() => import("@/pages/TaskDetailPage").then((module) => ({ default: module.TaskDetailPage })));
 const TasksPage = lazy(() => import("@/pages/TasksPage").then((module) => ({ default: module.TasksPage })));
 const UploadPreviewPage = lazy(() => import("@/pages/UploadPreviewPage").then((module) => ({ default: module.UploadPreviewPage })));
+const UsersPage = lazy(() => import("@/pages/UsersPage").then((module) => ({ default: module.UsersPage })));
 
 function RouteFallback() {
   return (
     <div className="route-loading">
-      <Spin size="large" />
+      <Spin size="large" tip="页面加载中..." />
     </div>
   );
 }
@@ -53,7 +56,13 @@ function RedirectIfAuthed() {
 }
 
 function UnauthorizedFallback() {
-  return <Result status="403" title="访问受限" subTitle="当前账号没有对应后端权限。前端页面可继续使用，但接口侧仍以 JWT 和细粒度权限控制为准。" />;
+  return (
+    <Result
+      status="403"
+      title="访问受限"
+      subTitle="当前账号没有对应后端权限。前端页面仍可访问，但接口能力仍以 JWT 和细粒度权限控制为准。"
+    />
+  );
 }
 
 export function AppRouter() {
@@ -63,9 +72,9 @@ export function AppRouter() {
       children: [
         {
           path: "/login",
-          element: withSuspense(<LoginPage />)
-        }
-      ]
+          element: withSuspense(<LoginPage />),
+        },
+      ],
     },
     {
       element: <RequireAuth />,
@@ -82,11 +91,14 @@ export function AppRouter() {
             { path: "rule-market", element: withSuspense(<RuleMarketPage />) },
             { path: "knowledge-graph", element: withSuspense(<KnowledgeGraphPage />) },
             { path: "settings", element: withSuspense(<SettingsPage />) },
+            { path: "users", element: withSuspense(<UsersPage />) },
+            { path: "roles", element: withSuspense(<RolesPage />) },
+            { path: "audits", element: withSuspense(<AuditLogsPage />) },
             { path: "403", element: <UnauthorizedFallback /> },
-            { path: "*", element: withSuspense(<NotFoundPage />) }
-          ]
-        }
-      ]
-    }
+            { path: "*", element: withSuspense(<NotFoundPage />) },
+          ],
+        },
+      ],
+    },
   ]);
 }

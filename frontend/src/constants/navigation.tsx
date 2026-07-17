@@ -6,6 +6,9 @@ import {
   FileSearchOutlined,
   FileTextOutlined,
   SettingOutlined,
+  SafetyOutlined,
+  TeamOutlined,
+  AuditOutlined,
   UploadOutlined
 } from "@ant-design/icons";
 import type { ReactNode } from "react";
@@ -65,5 +68,23 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     label: "系统设置",
     path: "/settings",
     icon: <SettingOutlined />
+  },
+  {
+    key: "users",
+    label: "用户管理",
+    path: "/users",
+    icon: <TeamOutlined />
+  },
+  {
+    key: "roles",
+    label: "角色管理",
+    path: "/roles",
+    icon: <SafetyOutlined />
+  },
+  {
+    key: "audits",
+    label: "审计查询",
+    path: "/audits",
+    icon: <AuditOutlined />
   }
 ];

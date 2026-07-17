@@ -45,7 +45,9 @@ export function RulesPage() {
 
   const rulesQuery = useQuery({
     queryKey: ["rules"],
-    queryFn: listRules
+    queryFn: listRules,
+    staleTime: 30_000,
+    placeholderData: []
   });
 
   const refreshRules = () => queryClient.invalidateQueries({ queryKey: ["rules"] });
@@ -178,7 +180,7 @@ export function RulesPage() {
             </Space>
             <Table<RuleVersionRead>
               rowKey="id"
-              loading={rulesQuery.isLoading}
+              loading={rulesQuery.isFetching && !rulesQuery.data}
               columns={columns}
               dataSource={filteredRules}
               pagination={{ pageSize: 8 }}

@@ -20,7 +20,9 @@ export function TasksPage() {
   const taskQuery = useQuery({
     queryKey: ["cleaning", "tasks"],
     queryFn: listCleaningTasks,
-    refetchInterval: 5000
+    refetchInterval: 5000,
+    staleTime: 15_000,
+    placeholderData: []
   });
 
   const tasks = taskQuery.data || [];
@@ -134,7 +136,7 @@ export function TasksPage() {
         </Space>
         <Table<CleaningTaskSummary>
           rowKey="id"
-          loading={taskQuery.isLoading}
+          loading={taskQuery.isFetching && !taskQuery.data}
           columns={columns}
           dataSource={filteredTasks}
           pagination={{ pageSize: 10 }}

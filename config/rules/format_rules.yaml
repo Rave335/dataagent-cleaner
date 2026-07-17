@@ -20,6 +20,13 @@ rules:
       columns:
         - created_at
       format: "%Y-%m-%d"
+      input_formats:
+        - "%Y-%m-%d"
+        - "%Y/%m/%d"
+        - "%m/%d/%Y"
+        - "%Y年%m月%d日"
+        - "%Y.%m.%d"
+        - "%Y%m%d"
 
   - name: validate_email_format
     description: Mark invalid email rows without dropping data.

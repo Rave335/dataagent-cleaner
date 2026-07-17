@@ -37,25 +37,29 @@ export function TaskDetailPage() {
     queryKey: ["monitor", "task", taskId],
     queryFn: () => getTaskMonitor(String(taskId)),
     enabled: Boolean(taskId),
-    refetchInterval: 5000
+    staleTime: 15_000,
+    refetchInterval: 10_000
   });
   const qualityQuery = useQuery({
     queryKey: ["monitor", "quality", taskId],
     queryFn: () => getTaskQuality(String(taskId)),
     enabled: Boolean(taskId),
-    refetchInterval: 5000
+    staleTime: 15_000,
+    refetchInterval: 10_000
   });
   const logsQuery = useQuery({
     queryKey: ["monitor", "logs", taskId],
     queryFn: () => getTaskLogs(String(taskId)),
     enabled: Boolean(taskId),
-    refetchInterval: 5000
+    staleTime: 15_000,
+    refetchInterval: 10_000
   });
   const eventsQuery = useQuery({
     queryKey: ["monitor", "events", taskId],
     queryFn: () => getTaskEvents(String(taskId)),
     enabled: Boolean(taskId),
-    refetchInterval: 5000
+    staleTime: 15_000,
+    refetchInterval: 10_000
   });
 
   const rollbackMutation = useMutation({

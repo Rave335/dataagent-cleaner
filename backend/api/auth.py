@@ -6,10 +6,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import Depends, Header, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies import is_access_token_revoked
-from backend.common.security import RBACChecker
+from backend.api.dependencies import get_db_session
+from backend.common.permissions import get_default_permissions, normalize_role_name
 from backend.common.security import decode_access_token, extract_bearer_token, hash_token
+from backend.models.service import get_role_permissions
 
 
 @dataclass(frozen=True)
@@ -21,54 +24,22 @@ class AuthenticatedUser:
     claims: dict[str, Any] | None = None
 
 
-_RBAC = RBACChecker()
-_DEFAULT_ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
-    "admin": (
-        "cleaning:read",
-        "cleaning:execute",
-        "data_sources:read",
-        "data_sources:write",
-        "monitor:read",
-        "monitor:manage",
-        "rules:read",
-        "rules:manage",
-    ),
-    "operator": (
-        "cleaning:read",
-        "cleaning:execute",
-        "data_sources:read",
-        "data_sources:write",
-        "monitor:read",
-        "monitor:manage",
-        "rules:read",
-    ),
-    "viewer": (
-        "cleaning:read",
-        "data_sources:read",
-        "monitor:read",
-        "rules:read",
-    ),
-}
-for role_name, permissions in _DEFAULT_ROLE_PERMISSIONS.items():
-    _RBAC.grant(role_name, list(permissions))
-
-
 async def get_current_user(authorization: str | None = Header(default=None, alias="Authorization")) -> AuthenticatedUser:
     token = extract_bearer_token(authorization)
     if token is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing bearer token")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少登录令牌")
 
     if await is_access_token_revoked(hash_token(token)):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录令牌已失效")
 
     try:
         claims = decode_access_token(token)
     except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录令牌无效或已过期") from exc
 
     subject = str(claims.get("sub") or "")
     if not subject:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录令牌主体无效")
 
     return AuthenticatedUser(
         subject=subject,
@@ -81,15 +52,27 @@ async def get_current_user(authorization: str | None = Header(default=None, alia
 
 def require_admin(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
     if user.role != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要管理员权限")
     return user
 
 
 def require_permission(permission: str):
-    def dependency(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    async def dependency(
+        user: AuthenticatedUser = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db_session),
+    ) -> AuthenticatedUser:
         role_name = (user.role or "").lower()
-        if not role_name or not _RBAC.check(role_name, permission):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permission '{permission}' required")
+        if not role_name:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"缺少权限：{permission}")
+        try:
+            permissions = await get_role_permissions(db, role_name=normalize_role_name(role_name))
+        except Exception:
+            await db.rollback()
+            permissions = get_default_permissions(role_name)
+        if not permissions:
+            permissions = get_default_permissions(role_name)
+        if permission not in permissions:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"缺少权限：{permission}")
         return user
 
     return dependency

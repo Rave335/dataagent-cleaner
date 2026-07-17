@@ -1,5 +1,5 @@
 import { PlusOutlined } from "@ant-design/icons";
-import { Button, Card, Col, Drawer, Form, Input, Row, Select, Space, Table, Typography, message } from "antd";
+import { Button, Card, Col, Drawer, Form, Input, InputNumber, Row, Select, Space, Table, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -20,6 +20,8 @@ const sourceTypeOptions = [
   { label: "Lake", value: "lake" }
 ];
 
+const fileSourceTypes = new Set(["csv", "excel", "parquet", "lake"]);
+
 const columns: ColumnsType<DataSourceRead> = [
   { title: "名称", dataIndex: "name", key: "name" },
   { title: "类型", dataIndex: "source_type", key: "source_type" },
@@ -31,7 +33,12 @@ interface DataSourceFormValues {
   name: string;
   source_type: string;
   description?: string;
-  connection_info: string;
+  source_path?: string;
+  connection_host?: string;
+  connection_port?: number | null;
+  database?: string;
+  table_name?: string;
+  api_url?: string;
 }
 
 export function DataSourcesPage() {
@@ -39,10 +46,13 @@ export function DataSourcesPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form] = Form.useForm<DataSourceFormValues>();
+  const sourceType = Form.useWatch("source_type", form) || "csv";
 
   const dataSourceQuery = useQuery({
     queryKey: ["data-sources"],
-    queryFn: listDataSources
+    queryFn: listDataSources,
+    staleTime: 30_000,
+    placeholderData: []
   });
 
   const createMutation = useMutation({
@@ -52,6 +62,7 @@ export function DataSourcesPage() {
       queryClient.invalidateQueries({ queryKey: ["data-sources"] });
       setDrawerOpen(false);
       form.resetFields();
+      form.setFieldsValue({ source_type: "csv" });
     },
     onError: (error) => {
       message.error(getErrorMessage(error));
@@ -64,19 +75,43 @@ export function DataSourcesPage() {
   );
 
   const handleCreate = async (values: DataSourceFormValues) => {
-    let parsedConnectionInfo: Record<string, unknown>;
-    try {
-      parsedConnectionInfo = JSON.parse(values.connection_info) as Record<string, unknown>;
-    } catch {
-      message.error("连接信息必须是合法 JSON");
-      return;
+    const connectionInfo: Record<string, unknown> = {};
+    const normalizedSourceType = values.source_type.trim();
+
+    if (fileSourceTypes.has(normalizedSourceType)) {
+      if (!values.source_path?.trim()) {
+        message.error("请选择或填写本地文件路径");
+        return;
+      }
+      connectionInfo.path = values.source_path.trim();
+    }
+
+    if (normalizedSourceType === "database") {
+      if (!values.connection_host?.trim() || !values.database?.trim()) {
+        message.error("数据库类型需要填写主机和数据库名");
+        return;
+      }
+      connectionInfo.host = values.connection_host.trim();
+      connectionInfo.port = values.connection_port || undefined;
+      connectionInfo.database = values.database.trim();
+      if (values.table_name?.trim()) {
+        connectionInfo.table = values.table_name.trim();
+      }
+    }
+
+    if (normalizedSourceType === "api") {
+      if (!values.api_url?.trim()) {
+        message.error("API 类型需要填写接口地址");
+        return;
+      }
+      connectionInfo.url = values.api_url.trim();
     }
 
     createMutation.mutate({
-      name: values.name,
-      source_type: values.source_type,
-      description: values.description,
-      connection_info: parsedConnectionInfo
+      name: values.name.trim(),
+      source_type: normalizedSourceType,
+      description: values.description?.trim(),
+      connection_info: connectionInfo
     });
   };
 
@@ -84,7 +119,7 @@ export function DataSourcesPage() {
     <div className="page-shell">
       <PageIntro
         title="数据源管理"
-        subtitle="维护 CSV / Excel / Parquet / API / 数据库接入信息。当前前端支持列表、创建与 schema 预览。"
+        subtitle="维护 CSV / Excel / Parquet / API / 数据库接入信息。当前支持列表、创建与 schema 预览。"
         extra={
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawerOpen(true)}>
             新建数据源
@@ -97,7 +132,7 @@ export function DataSourcesPage() {
           <Card bordered={false} title="数据源列表">
             <Table<DataSourceRead>
               rowKey="id"
-              loading={dataSourceQuery.isLoading}
+              loading={dataSourceQuery.isFetching && !dataSourceQuery.data}
               columns={columns}
               dataSource={dataSourceQuery.data || []}
               pagination={{ pageSize: 8 }}
@@ -132,13 +167,12 @@ export function DataSourcesPage() {
         </Col>
       </Row>
 
-      <Drawer title="创建数据源" width={520} open={drawerOpen} onClose={() => setDrawerOpen(false)} destroyOnHidden>
+      <Drawer title="创建数据源" width={560} open={drawerOpen} onClose={() => setDrawerOpen(false)} destroyOnHidden>
         <Form<DataSourceFormValues>
           form={form}
           layout="vertical"
           initialValues={{
-            source_type: "csv",
-            connection_info: JSON.stringify({ path: "E:/DataAgent/runtime/inputs/example.csv" }, null, 2)
+            source_type: "csv"
           }}
           onFinish={handleCreate}
         >
@@ -146,14 +180,60 @@ export function DataSourcesPage() {
             <Input placeholder="客户主数据" />
           </Form.Item>
           <Form.Item label="类型" name="source_type" rules={[{ required: true, message: "请选择数据源类型" }]}>
-            <Select options={sourceTypeOptions} />
+            <Select
+              options={sourceTypeOptions}
+              onChange={() => {
+                form.setFieldsValue({
+                  source_path: undefined,
+                  connection_host: undefined,
+                  connection_port: undefined,
+                  database: undefined,
+                  table_name: undefined,
+                  api_url: undefined
+                });
+              }}
+            />
           </Form.Item>
           <Form.Item label="描述" name="description">
             <Input.TextArea rows={3} placeholder="描述数据来源、用途、更新周期" />
           </Form.Item>
-          <Form.Item label="连接信息 JSON" name="connection_info" rules={[{ required: true, message: "请输入连接信息 JSON" }]}>
-            <Input.TextArea rows={12} spellCheck={false} />
-          </Form.Item>
+
+          {fileSourceTypes.has(sourceType) ? (
+            <>
+              <Form.Item
+                label="文件路径"
+                name="source_path"
+                rules={[{ required: true, message: "请输入本地文件路径" }]}
+                extra="浏览器不能直接读取完整本地路径，请手动填写可被后端进程访问的绝对路径。"
+              >
+                <Input placeholder="E:/DataAgent/runtime/inputs/example.csv" />
+              </Form.Item>
+            </>
+          ) : null}
+
+          {sourceType === "database" ? (
+            <>
+              <Form.Item label="连接主机" name="connection_host" rules={[{ required: true, message: "请输入数据库主机" }]}>
+                <Input placeholder="127.0.0.1 / postgres / mysql.example.com" />
+              </Form.Item>
+              <Form.Item label="连接端口" name="connection_port">
+                <InputNumber style={{ width: "100%" }} min={1} max={65535} placeholder="5432" />
+              </Form.Item>
+              <Form.Item label="数据库名" name="database" rules={[{ required: true, message: "请输入数据库名" }]}>
+                <Input placeholder="dataclean" />
+              </Form.Item>
+              <Form.Item label="表名" name="table_name">
+                <Input placeholder="customer_profile" />
+              </Form.Item>
+            </>
+          ) : null}
+
+          {sourceType === "api" ? (
+            <Form.Item label="API 地址" name="api_url" rules={[{ required: true, message: "请输入 API 地址" }]}>
+              <Input placeholder="https://api.example.com/data" />
+            </Form.Item>
+          ) : null}
+
           <Button type="primary" htmlType="submit" block loading={createMutation.isPending}>
             保存数据源
           </Button>
