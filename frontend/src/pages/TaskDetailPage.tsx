@@ -1,15 +1,17 @@
-import { ReloadOutlined } from "@ant-design/icons";
-import { Alert, Button, Card, Col, Descriptions, Form, Input, Row, Table, Timeline, Typography, message } from "antd";
+import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
+import { Alert, Button, Card, Col, Descriptions, Form, Input, Row, Space, Table, Tag, Timeline, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
-import { useParams } from "react-router-dom";
+import { useCallback, useMemo, useState } from "react";
+import { Link, useParams } from "react-router-dom";
 
 import { QualityRadarChart } from "@/components/charts/QualityRadarChart";
 import { JsonBlock } from "@/components/common/JsonBlock";
 import { PageIntro } from "@/components/common/PageIntro";
 import { TaskStatusTag } from "@/components/common/StatusTag";
 import { WorkflowGraph, type WorkflowNodeState } from "@/components/workflow/WorkflowGraph";
+import { downloadCleaningOutput } from "@/services/api/cleaning";
+import { listDataSources } from "@/services/api/dataSources";
 import { getTaskEvents, getTaskLogs, getTaskMonitor, getTaskQuality, rollbackTable } from "@/services/api/monitor";
 import type { ExecutionLogRead, RollbackRequest } from "@/types/api";
 import { getErrorMessage } from "@/utils/errors";
@@ -61,6 +63,12 @@ export function TaskDetailPage() {
     staleTime: 15_000,
     refetchInterval: 10_000
   });
+  const dataSourcesQuery = useQuery({
+    queryKey: ["data-sources"],
+    queryFn: listDataSources,
+    staleTime: 15_000,
+    refetchInterval: 10_000,
+  });
 
   const rollbackMutation = useMutation({
     mutationFn: (payload: RollbackRequest) => rollbackTable(payload),
@@ -74,9 +82,16 @@ export function TaskDetailPage() {
   });
 
   const task = monitorQuery.data?.task;
+  const topology = (task as Record<string, unknown> | null)?.agent_topology as Record<string, unknown> | undefined;
+  const outputPath = (topology?.output_path as string) || null;
+  const outputDataSourceId = (topology?.output_data_source_id as string) || null;
   const latestReport = qualityQuery.data?.quality_reports?.[0] || null;
   const logs = logsQuery.data?.logs || [];
   const events = eventsQuery.data?.events || [];
+  const dataSources = dataSourcesQuery.data || [];
+  const outputDataSource = outputDataSourceId
+    ? dataSources.find((ds) => ds.id === outputDataSourceId) || null
+    : null;
 
   const workflowStates = useMemo<Record<string, WorkflowNodeState>>(() => {
     return logs.reduce<Record<string, WorkflowNodeState>>((acc, item) => {
@@ -92,6 +107,29 @@ export function TaskDetailPage() {
       return acc;
     }, {});
   }, [logs]);
+
+  const [downloading, setDownloading] = useState(false);
+
+  const handleDownload = useCallback(async () => {
+    if (!taskId) return;
+    setDownloading(true);
+    try {
+      const { blob, filename } = await downloadCleaningOutput(taskId);
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+      message.success(`已下载 ${filename}`);
+    } catch (error) {
+      message.error(getErrorMessage(error));
+    } finally {
+      setDownloading(false);
+    }
+  }, [taskId]);
 
   if (!taskId) {
     return (
@@ -135,6 +173,29 @@ export function TaskDetailPage() {
               <Descriptions.Item label="质量分">{formatPercent(task?.quality_score)}</Descriptions.Item>
               <Descriptions.Item label="开始时间">{formatDateTime(task?.started_at)}</Descriptions.Item>
               <Descriptions.Item label="完成时间">{formatDateTime(task?.finished_at)}</Descriptions.Item>
+              <Descriptions.Item label="输出文件">
+                {outputPath ? (
+                  <Button
+                    type="primary"
+                    icon={<DownloadOutlined />}
+                    onClick={handleDownload}
+                    loading={downloading}
+                  >
+                    下载 {outputPath.split(/[\\/]/).pop()}
+                  </Button>
+                ) : task?.status === "success" ? (
+                  <Typography.Text type="secondary">等待索引...</Typography.Text>
+                ) : (
+                  "--"
+                )}
+              </Descriptions.Item>
+              <Descriptions.Item label="输出数据源">
+                {outputDataSource ? (
+                  <Link to="/data-sources"><Tag color="green">cleaned:{taskId?.slice(0, 8)}</Tag></Link>
+                ) : task?.status === "success" ? (
+                  <Typography.Text type="secondary">等待同步...</Typography.Text>
+                ) : "--"}
+              </Descriptions.Item>
             </Descriptions>
           </Card>
           <WorkflowGraph title="工作流节点执行态" states={workflowStates} />

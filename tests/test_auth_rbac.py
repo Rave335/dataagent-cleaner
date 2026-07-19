@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
+import backend.api.routes.auth as auth_routes
+import backend.api.routes.users as user_routes
+import backend.common.local_auth_store as local_auth_store
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
 
 from backend.api.main import app
-from backend.common.security import create_access_token, decrypt_field, encrypt_field
 from backend.common.local_auth_store import get_local_user_by_username, update_local_user_role
+from backend.common.security import create_access_token, decrypt_field, encrypt_field
 
 
 def _token(role: str, username: str) -> str:
@@ -19,6 +23,24 @@ def _token(role: str, username: str) -> str:
             "user_id": "00000000-0000-0000-0000-000000000001",
         },
     )
+
+
+async def _db_unavailable(*_args, **_kwargs):
+    raise RuntimeError("db unavailable")
+
+
+async def _no_db_user(*_args, **_kwargs):
+    return None
+
+
+def _configure_local_auth(monkeypatch: MonkeyPatch, store_path: Path, *, admin_username: str = "admin", admin_password: str = "admin123") -> None:
+    monkeypatch.setenv("LOCAL_AUTH_STORE_PATH", str(store_path))
+    monkeypatch.setenv("ADMIN_USERNAME", admin_username)
+    monkeypatch.setenv("ADMIN_PASSWORD", admin_password)
+    monkeypatch.setattr(local_auth_store, "_RESOLVED_STORE_PATH", None)
+    monkeypatch.setattr(user_routes, "is_db_temporarily_unavailable", lambda: True)
+    monkeypatch.setattr(auth_routes, "ensure_default_admin", _db_unavailable)
+    monkeypatch.setattr(auth_routes, "get_user_by_username", _no_db_user)
 
 
 def test_viewer_cannot_manage_rules() -> None:
@@ -118,12 +140,12 @@ def test_session_list_and_revoke_flow() -> None:
     )
     assert revoke_response.status_code == 200
 
-    revoked_sessions_response = client.get(
-        "/auth/sessions",
+    revoked_access_response = client.post(
+        "/rules/preview",
+        json={"rule_definition": {"rule_name": "demo"}},
         headers={"Authorization": f"Bearer {tokens['access_token']}"},
     )
-    assert revoked_sessions_response.status_code == 200
-    assert all(item["session_id"] != session_id for item in revoked_sessions_response.json()["data"]["items"])
+    assert revoked_access_response.status_code == 401
 
 
 def test_auth_requires_redis_when_enabled(monkeypatch: MonkeyPatch) -> None:
@@ -149,12 +171,8 @@ def test_field_encryption_stable_without_env_key(monkeypatch: MonkeyPatch) -> No
     assert decrypt_field(ciphertext) == plaintext
 
 
-def test_local_auth_store_can_persist_user_and_role(monkeypatch: MonkeyPatch) -> None:
-    store_path = "E:/DataAgent/runtime/tests/auth-users.json"
-    monkeypatch.setenv("LOCAL_AUTH_STORE_PATH", str(store_path))
-    monkeypatch.setenv("ADMIN_USERNAME", "admin")
-    monkeypatch.setenv("ADMIN_PASSWORD", "admin123")
-    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://invalid:invalid@127.0.0.1:1/invalid")
+def test_local_auth_store_can_persist_user_and_role(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    _configure_local_auth(monkeypatch, tmp_path / "auth-users.json")
 
     client = TestClient(app)
     register_response = client.post(
@@ -185,3 +203,40 @@ def test_local_auth_store_can_persist_user_and_role(monkeypatch: MonkeyPatch) ->
     updated_user = asyncio.run(update_local_user_role(stored_user.id, "viewer"))
     assert updated_user is not None
     assert updated_user.role == "viewer"
+
+
+def test_change_password_updates_admin_credentials_without_env_bypass(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    _configure_local_auth(
+        monkeypatch,
+        tmp_path / "admin-auth-users.json",
+        admin_username="unit_admin",
+        admin_password="admin123",
+    )
+
+    client = TestClient(app)
+    login_response = client.post(
+        "/auth/token",
+        json={"username": "unit_admin", "password": "admin123", "role": "admin"},
+    )
+    assert login_response.status_code == 200
+    tokens = login_response.json()["data"]
+
+    change_response = client.post(
+        "/auth/change-password",
+        json={"current_password": "admin123", "new_password": "Admin45678"},
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
+    )
+    assert change_response.status_code == 200
+    assert change_response.json()["data"]["username"] == "unit_admin"
+
+    old_login_response = client.post(
+        "/auth/token",
+        json={"username": "unit_admin", "password": "admin123", "role": "admin"},
+    )
+    assert old_login_response.status_code == 401
+
+    new_login_response = client.post(
+        "/auth/token",
+        json={"username": "unit_admin", "password": "Admin45678", "role": "admin"},
+    )
+    assert new_login_response.status_code == 200

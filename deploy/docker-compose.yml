@@ -44,6 +44,20 @@ services:
     networks:
       - dataagent-net
 
+  nginx:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.nginx
+    container_name: dataagent-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - dataagent-net
+
   worker:
     build:
       context: ..

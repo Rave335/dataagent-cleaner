@@ -132,33 +132,38 @@ class LocalAuthUser:
 
 def _load_store_locked() -> dict[str, Any]:
     path = _store_path()
-    if not path.exists():
-        store = _build_default_store()
-        store["users"].append(_admin_seed().to_mapping())
-        _write_store_locked(store)
-        return store
+    fallback = _safe_fallback_path()
 
-    try:
-        raw_store = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        raw_store = _build_default_store()
+    def _read_store(candidate: Path) -> dict[str, Any] | None:
+        if not candidate.exists():
+            return None
+        try:
+            raw_store = json.loads(candidate.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        if isinstance(raw_store, list):
+            return {"version": 1, "users": raw_store}
+        if isinstance(raw_store, dict):
+            return dict(raw_store)
+        return None
 
-    if isinstance(raw_store, list):
-        store = {"version": 1, "users": raw_store}
-    elif isinstance(raw_store, dict):
-        store = dict(raw_store)
-    else:
-        store = _build_default_store()
+    for candidate in (path, fallback):
+        store = _read_store(candidate)
+        if store is not None:
+            users = store.get("users")
+            if not isinstance(users, list):
+                users = []
+                store["users"] = users
+            if _ensure_admin_seed(store):
+                _write_store_locked(store)
+            return store
 
-    users = store.get("users")
-    if not isinstance(users, list):
-        users = []
-        store["users"] = users
-
-    if _ensure_admin_seed(store):
-        _write_store_locked(store)
-
+    store = _build_default_store()
+    store["users"].append(_admin_seed().to_mapping())
+    _write_store_locked(store)
     return store
+
+
 
 
 def _write_store_locked(store: dict[str, Any]) -> None:
@@ -344,7 +349,35 @@ async def update_local_user_role(user_id: uuid.UUID, role_name: str) -> LocalAut
         return record
 
 
+async def update_local_user_password(user_id: uuid.UUID, password_hash: str) -> LocalAuthUser | None:
+    with _STORE_LOCK:
+        store = _load_store_locked()
+        users = _users_from_store(store)
+        index, existing_user = _find_user(users, user_id=user_id)
+        if index is None or existing_user is None:
+            return None
+
+        record = LocalAuthUser(
+            id=existing_user.id,
+            username=existing_user.username,
+            password_hash=password_hash,
+            role=existing_user.role,
+            display_name=existing_user.display_name,
+            is_active=existing_user.is_active,
+            last_login_at=existing_user.last_login_at,
+            created_at=existing_user.created_at,
+            updated_at=_now(),
+        )
+        users[index] = record
+        store["users"] = [item.to_mapping() for item in users]
+        _write_store_locked(store)
+        return record
+
+
 async def ensure_default_local_admin() -> LocalAuthUser:
+    existing_user = await get_local_user_by_username(_admin_username())
+    if existing_user is not None:
+        return existing_user
     return await upsert_local_user(
         username=_admin_username(),
         password_hash=hash_password(_admin_password()),

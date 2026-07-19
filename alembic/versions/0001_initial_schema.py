@@ -10,16 +10,12 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Enum types
-    op.execute("CREATE TYPE task_status AS ENUM ('pending', 'running', 'paused', 'success', 'failed', 'rollback')")
-    op.execute("CREATE TYPE data_source_type AS ENUM ('csv', 'excel', 'parquet', 'database', 'api', 'lake')")
-
     # data_sources
     op.execute("""
         CREATE TABLE data_sources (
             id UUID PRIMARY KEY,
             name VARCHAR(256) NOT NULL,
-            source_type data_source_type NOT NULL,
+            source_type VARCHAR(32) NOT NULL,
             connection_info JSONB NOT NULL,
             schema_info JSONB,
             description TEXT,
@@ -37,7 +33,7 @@ def upgrade() -> None:
             id UUID PRIMARY KEY,
             data_source_id UUID NOT NULL REFERENCES data_sources(id) ON DELETE CASCADE,
             workflow_name VARCHAR(256) NOT NULL,
-            status task_status NOT NULL DEFAULT 'pending',
+            status VARCHAR(32) NOT NULL DEFAULT 'pending',
             celery_task_id VARCHAR(256),
             input_config JSONB,
             rule_overrides JSONB,
@@ -128,6 +124,3 @@ def downgrade() -> None:
     op.execute("DROP INDEX IF EXISTS ix_data_sources_type")
     op.execute("DROP INDEX IF EXISTS ix_data_sources_name")
     op.execute("DROP TABLE IF EXISTS data_sources")
-
-    op.execute("DROP TYPE IF EXISTS data_source_type")
-    op.execute("DROP TYPE IF EXISTS task_status")

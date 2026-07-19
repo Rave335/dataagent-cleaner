@@ -8,8 +8,7 @@ from typing import Any
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.dependencies import is_access_token_revoked
-from backend.api.dependencies import get_db_session
+from backend.api.dependencies import get_db_session, is_access_token_revoked, is_auth_session_active
 from backend.common.permissions import get_default_permissions, normalize_role_name
 from backend.common.security import decode_access_token, extract_bearer_token, hash_token
 from backend.models.service import get_role_permissions
@@ -36,6 +35,10 @@ async def get_current_user(authorization: str | None = Header(default=None, alia
         claims = decode_access_token(token)
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录令牌无效或已过期") from exc
+
+    session_id = str(claims.get("session_id") or "")
+    if session_id and not await is_auth_session_active(session_id):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录会话已过期或已失效")
 
     subject = str(claims.get("sub") or "")
     if not subject:

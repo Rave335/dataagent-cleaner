@@ -77,6 +77,25 @@ export function confirmRules(payload: ConfirmRulesPayload): Promise<ConfirmRules
   return unwrapData(http.post("/cleaning/confirm-rules", payload));
 }
 
+export async function downloadCleaningOutput(
+  taskId: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await http.get(`/cleaning/${taskId}/download`, {
+    responseType: "blob",
+  });
+
+  const contentDisposition: string =
+    (response.headers as Record<string, string>)["content-disposition"] || "";
+  const filenameMatch = contentDisposition.match(
+    /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/,
+  );
+  const filename = filenameMatch
+    ? filenameMatch[1].replace(/['"]/g, "")
+    : `${taskId}.download`;
+
+  return { blob: response.data as Blob, filename };
+}
+
 export function previewWithRules(payload: PreviewWithRulesPayload): Promise<UploadPreviewRead> {
   const formData = new FormData();
   formData.append("workflow_name", payload.workflowName);

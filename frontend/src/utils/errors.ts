@@ -3,6 +3,8 @@ import axios from "axios";
 const FIELD_LABELS: Record<string, string> = {
   username: "用户名",
   password: "密码",
+  current_password: "当前密码",
+  new_password: "新密码",
   confirm_password: "确认密码",
   display_name: "显示名",
   role: "角色",

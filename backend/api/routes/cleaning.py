@@ -12,6 +12,7 @@ import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import FileResponse
 
 from backend.agents import AgentContext, PlanningAgent
 from backend.api.auth import AuthenticatedUser, require_permission
@@ -70,6 +71,17 @@ def _output_dir() -> Path:
     path = Path(os.getenv("CLEANING_OUTPUT_DIR", "E:/DataAgent/runtime/outputs"))
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _guess_media_type(suffix: str) -> str:
+    mapping = {
+        ".parquet": "application/vnd.apache.parquet",
+        ".csv": "text/csv",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xls": "application/vnd.ms-excel",
+        ".json": "application/json",
+    }
+    return mapping.get(suffix.lower(), "application/octet-stream")
 
 
 def _detect_file_type(file_name: str | None) -> str:
@@ -306,9 +318,11 @@ async def submit_cleaning_task(
 
 @router.post("/upload", response_model=ApiResponse)
 async def upload_and_clean(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
     workflow_name: str = Form("default_clean_flow"),
     output_format: str = Form("parquet"),
-    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
@@ -317,7 +331,55 @@ async def upload_and_clean(
     content = await file.read()
     input_path.write_bytes(content)
 
+    source_type = _source_type_for_file_type(file_type or "csv")
     task_id = str(uuid.uuid4())
+    data_source_id: str | None = None
+    persist = False
+
+    try:
+        data_source = await create_data_source(
+            db,
+            name=f"upload:{file.filename or 'input.csv'}",
+            source_type=source_type,
+            connection_info={"path": str(input_path), "file_name": file.filename, "file_type": file_type},
+            description="Uploaded file data source.",
+        )
+        data_source_id = str(data_source.id)
+        task = await create_cleaning_task(
+            db,
+            data_source_id=data_source.id,
+            workflow_name=workflow_name,
+            input_config={"input_path": str(input_path), "file_name": file.filename, "file_type": file_type, "output_format": output_format},
+            status=TaskStatus.PENDING,
+        )
+        task_id = str(task.id)
+        persist = True
+    except Exception:
+        persist = False
+
+    if persist:
+        background_tasks.add_task(
+            run_cleaning_workflow,
+            task_id,
+            None,
+            str(input_path),
+            _build_output_path(task_id, output_format),
+            file_type,
+            workflow_name,
+            str(data_source_id),
+            True,
+            output_format,
+        )
+        return ApiResponse(
+            data={
+                "task_id": task_id,
+                "workflow_name": workflow_name,
+                "data_source_id": data_source_id,
+                "status": TaskStatus.PENDING.value,
+                "file_name": file.filename,
+            }
+        )
+
     result = await run_cleaning_workflow(
         task_id=task_id,
         input_path=str(input_path),
@@ -327,7 +389,15 @@ async def upload_and_clean(
         persist_state=False,
         output_format=output_format,
     )
-    return ApiResponse(data=result)
+    return ApiResponse(
+        data={
+            "task_id": task_id,
+            "workflow_name": workflow_name,
+            "status": "completed",
+            "file_name": file.filename,
+            "quality_report": result.get("quality_report"),
+        }
+    )
 
 
 @router.post("/preview", response_model=ApiResponse)
@@ -591,6 +661,36 @@ async def list_tasks(
         mark_db_unavailable(exc, "Cleaning task listing failed")
         raise HTTPException(status_code=503, detail="数据库暂时不可用") from exc
     return ApiResponse(data=[CleaningTaskSummary.model_validate(item) for item in tasks])
+
+
+@router.get("/{task_id}/download")
+async def download_output_file(
+    task_id: str,
+    db: AsyncSession = Depends(get_db_session),
+    user: AuthenticatedUser = Depends(require_permission("cleaning:read")),
+):
+    del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
+
+    task = await get_cleaning_task(db, uuid.UUID(task_id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    agent_topology = task.agent_topology or {}
+    output_path = agent_topology.get("output_path")
+    if not output_path:
+        raise HTTPException(status_code=404, detail="Output file not available for this task")
+
+    path = Path(output_path)
+    if not path.exists() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Output file not found on disk")
+
+    return FileResponse(
+        path=str(path),
+        media_type=_guess_media_type(path.suffix),
+        filename=path.name,
+    )
 
 
 @router.get("/{task_id}", response_model=ApiResponse)

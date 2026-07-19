@@ -1,5 +1,5 @@
 import { LockOutlined, UserOutlined } from "@ant-design/icons";
-import { Button, Card, Form, Input, Select, Tabs, Typography, message } from "antd";
+import { Button, Card, Form, Input, Tabs, Typography, message } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
@@ -18,8 +18,6 @@ interface RegisterValues extends UserRegisterRequest {
   confirm_password: string;
 }
 
-const REGISTER_DEFAULT_ROLE: UserRegisterRequest["role"] = "operator";
-const REGISTER_ROLE_OPTIONS = [{ label: "操作员（默认）", value: REGISTER_DEFAULT_ROLE }];
 
 function RightPanelAnimation() {
   return (
@@ -126,11 +124,6 @@ export function LoginPage() {
                           登录控制台
                         </Button>
                       </Form>
-                      <Typography.Paragraph type="secondary" className="login-card-note">
-                        当前这次本地启动默认读取 <code>E:\DataAgent\.env.production.local</code> 中配置的{" "}
-                        <code>ADMIN_USERNAME / ADMIN_PASSWORD</code>。如果你改用其他启动方式，请以实际加载的环境文件为准。
-                        请不要使用示例环境文件中的占位密码，例如 <code>replace-with-a-random-admin-password</code>。
-                      </Typography.Paragraph>
                     </Card>
                   ),
                 },
@@ -147,7 +140,6 @@ export function LoginPage() {
                           display_name: "",
                           password: "",
                           confirm_password: "",
-                          role: REGISTER_DEFAULT_ROLE,
                         }}
                         onFinish={(values) => {
                           if (values.password !== values.confirm_password) {
@@ -157,7 +149,7 @@ export function LoginPage() {
                           registerMutation.mutate({
                             username: values.username,
                             password: values.password,
-                            role: values.role,
+                            role: "operator",
                             display_name: values.display_name,
                           });
                         }}
@@ -172,14 +164,6 @@ export function LoginPage() {
                         </Form.Item>
                         <Form.Item label="显示名" name="display_name">
                           <Input name="dataagent-register-display-name" autoComplete="off" placeholder="可选" />
-                        </Form.Item>
-                        <Form.Item
-                          label="角色（固定）"
-                          name="role"
-                          rules={[{ required: true, message: "注册角色固定为操作员" }]}
-                          extra="新注册账号默认创建为操作员，观察者和管理员由管理员在用户管理中统一调整。"
-                        >
-                          <Select options={REGISTER_ROLE_OPTIONS} disabled />
                         </Form.Item>
                         <Form.Item
                           label="密码"

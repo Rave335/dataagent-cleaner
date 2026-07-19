@@ -237,7 +237,7 @@ export function RuleConfirmationPanel({
             <div>
               <Text type="secondary">手机号列:</Text>
               <Input
-                value={(params.column as string) || params.columns?.[0] || ""}
+                value={(params.column as string) || ((params.columns as string[] | undefined)?.[0] ?? "")}
                 onChange={(e) => updateParam(idx, "column", e.target.value)}
               />
             </div>

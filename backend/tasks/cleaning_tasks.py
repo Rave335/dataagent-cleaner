@@ -15,8 +15,8 @@ from backend.common.logger import get_logger
 from backend.core import CleaningOrchestrator
 from backend.core.meta_agent import MetaAgent
 from backend.data_engine import PandasProcessor, SparkProcessor
-from backend.models.db_models import TaskStatus
-from backend.models.service import create_quality_report, update_cleaning_task_status
+from backend.models.db_models import DataSourceType, TaskStatus
+from backend.models.service import create_data_source, create_quality_report, update_cleaning_task_status
 from backend.tasks.celery_app import celery_app
 
 logger = get_logger("tasks.cleaning_tasks")
@@ -120,19 +120,10 @@ async def run_cleaning_workflow(
         try:
             async with AsyncSessionLocal() as session:
                 status = TaskStatus.SUCCESS if not state.get("errors") else TaskStatus.FAILED
-                await update_cleaning_task_status(
-                    session,
-                    task_id=uuid_task_id,
-                    status=status,
-                    total_rows=len(original_df) if isinstance(original_df, pd.DataFrame) else None,
-                    cleaned_rows=len(cleaned_df) if isinstance(cleaned_df, pd.DataFrame) else None,
-                    error_rows=len(state.get("errors", [])),
-                    quality_score=quality_report.get("overall_score"),
-                    agent_topology={
-                        "node_history": state.get("node_history", []),
-                        "execution_engine": state.get("execution_engine") or selected_engine,
-                    },
-                )
+                agent_topology = {
+                    "node_history": state.get("node_history", []),
+                    "execution_engine": state.get("execution_engine") or selected_engine,
+                }
                 if quality_report:
                     await create_quality_report(
                         session,
@@ -144,6 +135,36 @@ async def run_cleaning_workflow(
                         details=quality_report.get("details"),
                         rollback_recommended=quality_report.get("rollback_recommended", False),
                     )
+                output_source_id: str | None = None
+                if written_path and status == TaskStatus.SUCCESS:
+                    output_source_type = DataSourceType(normalized_output_format) if normalized_output_format in {"csv", "parquet"} else DataSourceType.PARQUET
+                    if normalized_output_format == "xlsx":
+                        output_source_type = DataSourceType.EXCEL
+                    output_source = await create_data_source(
+                        session,
+                        name=f"cleaned:{task_id}",
+                        source_type=output_source_type,
+                        connection_info={
+                            "path": written_path,
+                            "output_format": normalized_output_format,
+                            "task_id": task_id,
+                            "origin": "cleaning_output",
+                        },
+                        description=f"Cleaning output for task {task_id} ({workflow_name})",
+                    )
+                    output_source_id = str(output_source.id)
+                    agent_topology["output_path"] = written_path
+                    agent_topology["output_data_source_id"] = output_source_id
+                await update_cleaning_task_status(
+                    session,
+                    task_id=uuid_task_id,
+                    status=status,
+                    total_rows=len(original_df) if isinstance(original_df, pd.DataFrame) else None,
+                    cleaned_rows=len(cleaned_df) if isinstance(cleaned_df, pd.DataFrame) else None,
+                    error_rows=len(state.get("errors", [])),
+                    quality_score=quality_report.get("overall_score"),
+                    agent_topology=agent_topology,
+                )
         except Exception as exc:
             message = f"Task final persistence failed for {task_id}: {exc}"
             persistence_errors.append(message)

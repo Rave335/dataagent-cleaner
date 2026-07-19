@@ -6,7 +6,7 @@ export function login(username: string, password: string, role = "admin"): Promi
     http.post("/auth/token", {
       username,
       password,
-      role
+      role,
     })
   );
 }
@@ -14,7 +14,19 @@ export function login(username: string, password: string, role = "admin"): Promi
 export function logout(refreshToken?: string | null): Promise<{ logged_out: boolean }> {
   return unwrapData(
     http.post("/auth/logout", {
-      refresh_token: refreshToken
+      refresh_token: refreshToken,
+    })
+  );
+}
+
+export function changePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ username: string; updated_at: string; other_sessions_revoked: number; source: string }> {
+  return unwrapData(
+    http.post("/auth/change-password", {
+      current_password: currentPassword,
+      new_password: newPassword,
     })
   );
 }

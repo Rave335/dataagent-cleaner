@@ -57,13 +57,15 @@ export function DashboardPage() {
   const taskQuery = useQuery({
     queryKey: ["cleaning", "tasks"],
     queryFn: listCleaningTasks,
-    staleTime: 30_000,
+    refetchInterval: 5000,
+    staleTime: 15_000,
     placeholderData: [],
   });
   const dataSourceQuery = useQuery({
     queryKey: ["data-sources"],
     queryFn: listDataSources,
-    staleTime: 30_000,
+    refetchInterval: 10000,
+    staleTime: 15000,
     placeholderData: [],
   });
   const ruleQuery = useQuery({
