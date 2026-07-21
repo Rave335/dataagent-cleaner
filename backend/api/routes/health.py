@@ -19,7 +19,7 @@ from backend.api.dependencies import get_db_session, get_redis_client
 from backend.api.dependencies import is_db_temporarily_unavailable, mark_db_unavailable
 from backend.knowledge.graph_store import GraphStore
 from backend.knowledge.vector_store import VectorStore
-from backend.models.schemas import HealthCheck
+from backend.models.schemas import ApiResponse, HealthCheck
 
 router = APIRouter(tags=["health"])
 
@@ -62,11 +62,11 @@ def _probe_minio() -> bool:
         return 200 <= response.status < 300
 
 
-@router.get("/health", response_model=HealthCheck)
+@router.get("/health", response_model=ApiResponse)
 async def health_check(
     db: AsyncSession = Depends(get_db_session),
     redis_client: Redis = Depends(get_redis_client),
-) -> HealthCheck:
+) -> ApiResponse:
     REQUEST_COUNTER.inc()
     HEALTHCHECK_COUNTER.inc()
     with HEALTHCHECK_DURATION.time():
@@ -109,7 +109,7 @@ async def health_check(
         if result.minio == "error":
             result.status = "degraded"
 
-        return result
+        return ApiResponse(data=result)
 
 
 @router.get("/metrics")

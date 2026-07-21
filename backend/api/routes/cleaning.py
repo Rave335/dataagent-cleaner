@@ -9,16 +9,19 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import FileResponse
 
-from backend.agents import AgentContext, PlanningAgent
+from backend.agents import AgentContext, OCRAgent, PlanningAgent
 from backend.api.auth import AuthenticatedUser, require_permission
 from backend.api.dependencies import get_db_session, is_db_temporarily_unavailable, mark_db_unavailable
 from backend.core.rule_compiler import RuleCompiler
+from backend.data_engine.pandas_processor import PandasProcessor
 from backend.models.db_models import TaskStatus
+from backend.models.service import get_data_source
+from backend.tasks.cleaning_tasks import run_cleaning_task, run_cleaning_workflow
 from backend.models.schemas import (
     ApiResponse,
     CleaningConversationMessage,
@@ -32,11 +35,11 @@ from backend.models.schemas import (
 from backend.models.service import (
     create_cleaning_task,
     create_data_source,
+    delete_cleaning_task,
     get_cleaning_task,
     list_cleaning_tasks,
     update_cleaning_task_status,
 )
-from backend.tasks.cleaning_tasks import run_cleaning_workflow
 
 class ConfirmRulesRequest(BaseModel):
     task_id: str = Field(..., min_length=1)
@@ -50,6 +53,15 @@ class ConfirmRulesResponse(BaseModel):
     yaml_path: str
     rules_count: int
     confirmed_rules: list[dict[str, Any]]
+
+
+SUPPORTED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp", ".webp"}
+
+
+def _is_image_file(file_name: str | None) -> bool:
+    if not file_name:
+        return False
+    return Path(file_name).suffix.lower() in SUPPORTED_IMAGE_SUFFIXES
 
 
 router = APIRouter(prefix="/cleaning", tags=["cleaning"])
@@ -80,6 +92,7 @@ def _guess_media_type(suffix: str) -> str:
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         ".xls": "application/vnd.ms-excel",
         ".json": "application/json",
+        ".txt": "text/plain",
     }
     return mapping.get(suffix.lower(), "application/octet-stream")
 
@@ -101,6 +114,45 @@ def _read_dataframe_from_bytes(content: bytes, file_type: str) -> pd.DataFrame:
     raise HTTPException(status_code=400, detail=f"不支持的预览文件类型：{file_type}")
 
 
+async def _read_multiple_files(files: list[UploadFile]) -> tuple[pd.DataFrame, str, str]:
+    """Read and merge multiple uploaded files into a single DataFrame.
+
+    Returns (merged_dataframe, display_file_name, display_file_type).
+    """
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少上传一个文件")
+
+    if len(files) == 1:
+        content = await files[0].read()
+        file_type = _detect_file_type(files[0].filename)
+        df = _read_dataframe_from_bytes(content, file_type)
+        return df, (files[0].filename or "input.csv"), file_type
+
+    dfs: list[pd.DataFrame] = []
+    names: list[str] = []
+    detected_type = "csv"
+
+    for f in files:
+        content = await f.read()
+        file_type = _detect_file_type(f.filename)
+        df = _read_dataframe_from_bytes(content, file_type)
+        df["_source_file"] = f.filename or "unknown"
+        dfs.append(df)
+        names.append(f.filename or "unknown")
+        detected_type = file_type
+
+    all_columns: list[str] = []
+    for df in dfs:
+        for col in df.columns:
+            if col not in all_columns:
+                all_columns.append(col)
+
+    aligned = [df.reindex(columns=all_columns) for df in dfs]
+    merged = pd.concat(aligned, ignore_index=True)
+    display_name = ", ".join(names[:3]) + (f" 等{len(names)}个文件" if len(names) > 3 else "")
+    return merged, display_name, detected_type
+
+
 def _source_type_for_file_type(file_type: str) -> str:
     normalized = file_type.lower()
     if normalized == "csv":
@@ -116,7 +168,7 @@ def _normalize_output_format(output_format: str | None) -> str:
     normalized = str(output_format or "parquet").strip().lower()
     if normalized in {"excel", "xls"}:
         return "xlsx"
-    if normalized in {"csv", "json", "parquet", "xlsx"}:
+    if normalized in {"csv", "json", "parquet", "xlsx", "txt", "md"}:
         return normalized
     return "parquet"
 
@@ -219,23 +271,46 @@ async def plan_cleaning(
     user_goal: str = Form(...),
     workflow_name: str = Form("default_clean_flow"),
     output_format: str | None = Form(default=None),
+    sanitizer_strategy: str | None = Form(default=None),
     messages_json: str | None = Form(default=None),
-    file: UploadFile | None = File(default=None),
+    files: list[UploadFile] = File(default=[]),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
     messages = _parse_messages_json(messages_json)
 
-    file_name = file.filename if file is not None else None
+    file_name: str | None = None
     file_type: str | None = None
     columns: list[str] = []
     sample_rows: list[dict[str, Any]] = []
     row_count: int | None = None
 
-    if file is not None:
-        file_type = _detect_file_type(file.filename)
-        content = await file.read()
-        dataframe = _read_dataframe_from_bytes(content, file_type)
+    if files:
+        # If there's a single image file, handle OCR
+        if len(files) == 1 and _is_image_file(files[0].filename):
+            content = await files[0].read()
+            file_type = "image"
+            file_name = files[0].filename
+            ocr_agent = OCRAgent(lang=["ch_sim", "en"], gpu=False)
+            ocr_ctx = AgentContext(task_id=f"ocr-plan:{uuid.uuid4()}")
+            ocr_result = await ocr_agent.run(
+                payload={
+                    "image_bytes": content,
+                    "file_suffix": Path(files[0].filename).suffix if files[0].filename else ".png",
+                },
+                context=ocr_ctx,
+            )
+            if not ocr_result.ok:
+                raise HTTPException(status_code=500, detail=ocr_result.error or "OCR 识别失败")
+            df_json = ocr_result.output.get("dataframe_json", "[]")
+            try:
+                dataframe = pd.read_json(pd.io.common.StringIO(df_json), orient="records")
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"OCR 结果解析失败：{exc}") from exc
+            if dataframe.empty:
+                raise HTTPException(status_code=400, detail="图片中未识别到文字内容，请确认图片包含清晰的表格或文本")
+        else:
+            dataframe, file_name, file_type = await _read_multiple_files(files)
         columns = list(dataframe.columns)
         sample_rows = dataframe.head(20).to_dict(orient="records")
         row_count = int(len(dataframe))
@@ -247,6 +322,7 @@ async def plan_cleaning(
             "user_goal": user_goal,
             "workflow_name": workflow_name,
             "output_format": output_format,
+            "sanitizer_strategy": sanitizer_strategy or "none",
             "messages": messages,
             "file_name": file_name,
             "file_type": file_type,
@@ -278,7 +354,6 @@ async def plan_cleaning(
 
 @router.post("/submit", response_model=ApiResponse)
 async def submit_cleaning_task(
-    background_tasks: BackgroundTasks,
     payload: CleaningTaskCreate = Body(...),
     db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
@@ -294,21 +369,28 @@ async def submit_cleaning_task(
         rule_overrides=payload.rule_overrides,
         status=TaskStatus.PENDING,
     )
-    if background_tasks is not None:
-        background_tasks.add_task(
-            run_cleaning_workflow,
-            str(task.id),
-            None,
-            None,
-            None,
-            None,
-            payload.workflow_name,
-            str(payload.data_source_id),
-            True,
-        )
+    input_config = payload.input_config or {}
+    input_path = input_config.get("input_path") or input_config.get("path") or ""
+    file_type = input_config.get("file_type")
+
+    celery_result = run_cleaning_task.delay(
+        input_path=input_path,
+        output_path=None,
+        file_type=file_type,
+        workflow_name=payload.workflow_name,
+        dataset_id=str(payload.data_source_id),
+        task_id=str(task.id),
+        persist_state=True,
+    )
+    try:
+        await update_cleaning_task_status(db, task_id=task.id, status=TaskStatus.PENDING, celery_task_id=celery_result.id)
+    except Exception:
+        pass
+
     return ApiResponse(
         data={
             "task_id": str(task.id),
+            "celery_task_id": celery_result.id,
             "workflow_name": payload.workflow_name,
             "data_source_id": str(payload.data_source_id),
             "status": task.status.value,
@@ -318,18 +400,20 @@ async def submit_cleaning_task(
 
 @router.post("/upload", response_model=ApiResponse)
 async def upload_and_clean(
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
+    files: list[UploadFile] = File(default=[]),
     workflow_name: str = Form("default_clean_flow"),
     output_format: str = Form("parquet"),
     db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
-    file_type = _detect_file_type(file.filename)
-    input_path = _inputs_dir() / f"{uuid.uuid4()}_{file.filename or 'input.csv'}"
-    content = await file.read()
-    input_path.write_bytes(content)
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少上传一个文件")
+
+    # Use the first file for single-file upload, or merge multiple
+    dataframe, file_name, file_type = await _read_multiple_files(files)
+    input_path = _inputs_dir() / f"{uuid.uuid4()}_{file_name}"
+    input_path.write_bytes(dataframe.to_csv(index=False).encode("utf-8"))
 
     source_type = _source_type_for_file_type(file_type or "csv")
     task_id = str(uuid.uuid4())
@@ -339,9 +423,9 @@ async def upload_and_clean(
     try:
         data_source = await create_data_source(
             db,
-            name=f"upload:{file.filename or 'input.csv'}",
+            name=f"upload:{file_name or 'input.csv'}",
             source_type=source_type,
-            connection_info={"path": str(input_path), "file_name": file.filename, "file_type": file_type},
+            connection_info={"path": str(input_path), "file_name": file_name, "file_type": file_type},
             description="Uploaded file data source.",
         )
         data_source_id = str(data_source.id)
@@ -349,7 +433,7 @@ async def upload_and_clean(
             db,
             data_source_id=data_source.id,
             workflow_name=workflow_name,
-            input_config={"input_path": str(input_path), "file_name": file.filename, "file_type": file_type, "output_format": output_format},
+            input_config={"input_path": str(input_path), "file_name": file_name, "file_type": file_type, "output_format": output_format},
             status=TaskStatus.PENDING,
         )
         task_id = str(task.id)
@@ -358,25 +442,30 @@ async def upload_and_clean(
         persist = False
 
     if persist:
-        background_tasks.add_task(
-            run_cleaning_workflow,
-            task_id,
-            None,
-            str(input_path),
-            _build_output_path(task_id, output_format),
-            file_type,
-            workflow_name,
-            str(data_source_id),
-            True,
-            output_format,
+        celery_result = run_cleaning_task.delay(
+            input_path=str(input_path),
+            output_path=_build_output_path(task_id, output_format),
+            file_type=file_type,
+            workflow_name=workflow_name,
+            dataset_id=str(data_source_id),
+            task_id=task_id,
+            persist_state=True,
+            output_format=output_format,
         )
+        try:
+            await update_cleaning_task_status(
+                db, task_id=uuid.UUID(task_id), status=TaskStatus.PENDING, celery_task_id=celery_result.id,
+            )
+        except Exception:
+            pass
         return ApiResponse(
             data={
                 "task_id": task_id,
+                "celery_task_id": celery_result.id,
                 "workflow_name": workflow_name,
                 "data_source_id": data_source_id,
                 "status": TaskStatus.PENDING.value,
-                "file_name": file.filename,
+                "file_name": file_name,
             }
         )
 
@@ -394,31 +483,151 @@ async def upload_and_clean(
             "task_id": task_id,
             "workflow_name": workflow_name,
             "status": "completed",
-            "file_name": file.filename,
+            "file_name": file_name,
             "quality_report": result.get("quality_report"),
         }
     )
+
+
+@router.post("/batch-upload", response_model=ApiResponse)
+async def batch_upload_and_clean(
+    files: list[UploadFile] = File(default=[]),
+    workflow_name: str = Form("default_clean_flow"),
+    output_format: str = Form("parquet"),
+    db: AsyncSession = Depends(get_db_session),
+    user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
+) -> ApiResponse:
+    """Upload multiple files — each file creates an independent cleaning task."""
+    del user
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少上传一个文件")
+
+    results: list[dict[str, Any]] = []
+    for f in files:
+        content = await f.read()
+        file_type = _detect_file_type(f.filename)
+        input_path = _inputs_dir() / f"{uuid.uuid4()}_{f.filename or 'input.csv'}"
+        input_path.write_bytes(content)
+        source_type = _source_type_for_file_type(file_type or "csv")
+        task_id = str(uuid.uuid4())
+        data_source_id: str | None = None
+        persist = False
+
+        try:
+            data_source = await create_data_source(
+                db,
+                name=f"upload:{f.filename or 'input.csv'}",
+                source_type=source_type,
+                connection_info={"path": str(input_path), "file_name": f.filename, "file_type": file_type},
+                description="Batch uploaded file data source.",
+            )
+            data_source_id = str(data_source.id)
+            task = await create_cleaning_task(
+                db,
+                data_source_id=data_source.id,
+                workflow_name=workflow_name,
+                input_config={"input_path": str(input_path), "file_name": f.filename, "file_type": file_type, "output_format": output_format},
+                status=TaskStatus.PENDING,
+            )
+            task_id = str(task.id)
+            persist = True
+        except Exception:
+            persist = False
+
+        if persist:
+            celery_result = run_cleaning_task.delay(
+                input_path=str(input_path),
+                output_path=_build_output_path(task_id, output_format),
+                file_type=file_type,
+                workflow_name=workflow_name,
+                dataset_id=str(data_source_id),
+                task_id=task_id,
+                persist_state=True,
+                output_format=output_format,
+            )
+            try:
+                await update_cleaning_task_status(
+                    db, task_id=uuid.UUID(task_id), status=TaskStatus.PENDING, celery_task_id=celery_result.id,
+                )
+            except Exception:
+                pass
+            results.append({
+                "task_id": task_id,
+                "celery_task_id": celery_result.id,
+                "file_name": f.filename,
+                "status": TaskStatus.PENDING.value,
+            })
+        else:
+            result = await run_cleaning_workflow(
+                task_id=task_id,
+                input_path=str(input_path),
+                output_path=_build_output_path(task_id, output_format),
+                file_type=file_type,
+                workflow_name=workflow_name,
+                persist_state=False,
+                output_format=output_format,
+            )
+            results.append({
+                "task_id": task_id,
+                "file_name": f.filename,
+                "status": "completed",
+                "quality_report": result.get("quality_report"),
+            })
+
+    return ApiResponse(data={
+        "total": len(results),
+        "tasks": results,
+    })
 
 
 @router.post("/preview", response_model=ApiResponse)
 async def preview_cleaning(
     workflow_name: str = Form("default_clean_flow"),
     output_format: str = Form("parquet"),
+    sanitizer_strategy: str | None = Form(default=None),
     assistant_plan_json: str | None = Form(default=None),
-    file: UploadFile = File(...),
+    files: list[UploadFile] = File(default=[]),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
-    file_type = _detect_file_type(file.filename)
-    content = await file.read()
-    dataframe = _read_dataframe_from_bytes(content, file_type)
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少上传一个文件")
+
+    if len(files) == 1 and _is_image_file(files[0].filename):
+        content = await files[0].read()
+        file_type = "image"
+        ocr_agent = OCRAgent(lang=["ch_sim", "en"], gpu=False)
+        ocr_ctx = AgentContext(task_id=f"ocr-preview:{uuid.uuid4()}")
+        ocr_result = await ocr_agent.run(
+            payload={
+                "image_bytes": content,
+                "file_suffix": Path(files[0].filename).suffix if files[0].filename else ".png",
+            },
+            context=ocr_ctx,
+        )
+        if not ocr_result.ok:
+            raise HTTPException(status_code=500, detail=ocr_result.error or "OCR 识别失败")
+        df_json = ocr_result.output.get("dataframe_json", "[]")
+        try:
+            dataframe = pd.read_json(pd.io.common.StringIO(df_json), orient="records")
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"OCR 结果解析失败：{exc}") from exc
+        if dataframe.empty:
+            raise HTTPException(status_code=400, detail="图片中未识别到文字内容")
+        file_name = files[0].filename or "input.csv"
+        input_content = content
+    else:
+        dataframe, file_name, file_type = await _read_multiple_files(files)
+        input_content = dataframe.to_csv(index=False).encode("utf-8")
+
     normalized_output_format = _normalize_output_format(output_format)
+    normalized_sanitizer = sanitizer_strategy or "none"
     assistant_plan = _parse_assistant_plan_json(assistant_plan_json)
 
     preview_id = str(uuid.uuid4())
     task_id = str(uuid.uuid4())
-    input_path = _inputs_dir() / f"{preview_id}_{file.filename or 'input.csv'}"
-    input_path.write_bytes(content)
+    input_path = _inputs_dir() / f"{preview_id}_{file_name}"
+    input_path.write_bytes(input_content)
     output_path = _build_output_path(task_id, normalized_output_format)
 
     result = await run_cleaning_workflow(
@@ -430,6 +639,7 @@ async def preview_cleaning(
         workflow_name=workflow_name,
         persist_state=False,
         output_format=normalized_output_format,
+        sanitizer_strategy=normalized_sanitizer,
     )
 
     preview_payload = {
@@ -437,7 +647,8 @@ async def preview_cleaning(
         "task_id": task_id,
         "workflow_name": workflow_name,
         "output_format": normalized_output_format,
-        "file_name": file.filename or "input.csv",
+        "sanitizer_strategy": normalized_sanitizer,
+        "file_name": file_name,
         "file_type": file_type,
         "input_path": str(input_path),
         "sample_rows": dataframe.head(20).to_dict(orient="records"),
@@ -450,6 +661,7 @@ async def preview_cleaning(
             "node_history": result.get("node_history", []),
             "errors": result.get("errors", []),
             "execution_engine": result.get("execution_engine"),
+            "sample_output": result.get("sample_output"),
         },
     }
     _write_preview_record(preview_payload)
@@ -490,14 +702,41 @@ async def preview_with_confirmed_rules(
     workflow_name: str = Form("default_clean_flow"),
     output_format: str = Form("parquet"),
     confirmed_rules_json: str = Form(default="[]"),
-    file: UploadFile = File(...),
+    files: list[UploadFile] = File(default=[]),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     """Preview cleaning results using user-confirmed rules instead of default YAML rules."""
     del user
-    file_type = _detect_file_type(file.filename)
-    content = await file.read()
-    dataframe = _read_dataframe_from_bytes(content, file_type)
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少上传一个文件")
+
+    if len(files) == 1 and _is_image_file(files[0].filename):
+        content = await files[0].read()
+        file_type = "image"
+        ocr_agent = OCRAgent(lang=["ch_sim", "en"], gpu=False)
+        ocr_ctx = AgentContext(task_id=f"ocr-preview-rules:{uuid.uuid4()}")
+        ocr_result = await ocr_agent.run(
+            payload={
+                "image_bytes": content,
+                "file_suffix": Path(files[0].filename).suffix if files[0].filename else ".png",
+            },
+            context=ocr_ctx,
+        )
+        if not ocr_result.ok:
+            raise HTTPException(status_code=500, detail=ocr_result.error or "OCR 识别失败")
+        df_json = ocr_result.output.get("dataframe_json", "[]")
+        try:
+            dataframe = pd.read_json(pd.io.common.StringIO(df_json), orient="records")
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"OCR 结果解析失败：{exc}") from exc
+        if dataframe.empty:
+            raise HTTPException(status_code=400, detail="图片中未识别到文字内容")
+        file_name = files[0].filename or "input.csv"
+        input_content = content
+    else:
+        dataframe, file_name, file_type = await _read_multiple_files(files)
+        input_content = dataframe.to_csv(index=False).encode("utf-8")
+
     normalized_output_format = _normalize_output_format(output_format)
 
     try:
@@ -509,8 +748,8 @@ async def preview_with_confirmed_rules(
 
     preview_id = str(uuid.uuid4())
     task_id = str(uuid.uuid4())
-    input_path = _inputs_dir() / f"{preview_id}_{file.filename or 'input.csv'}"
-    input_path.write_bytes(content)
+    input_path = _inputs_dir() / f"{preview_id}_{file_name}"
+    input_path.write_bytes(input_content)
     output_path = _build_output_path(task_id, normalized_output_format)
 
     if confirmed_rules:
@@ -540,7 +779,7 @@ async def preview_with_confirmed_rules(
         "task_id": task_id,
         "workflow_name": workflow_name,
         "output_format": normalized_output_format,
-        "file_name": file.filename or "input.csv",
+        "file_name": file_name,
         "file_type": file_type,
         "input_path": str(input_path),
         "sample_rows": dataframe.head(20).to_dict(orient="records"),
@@ -555,6 +794,7 @@ async def preview_with_confirmed_rules(
             "node_history": result.get("node_history", []),
             "errors": result.get("errors", []),
             "execution_engine": result.get("execution_engine"),
+            "sample_output": result.get("sample_output"),
         },
     }
     _write_preview_record(preview_payload)
@@ -564,7 +804,6 @@ async def preview_with_confirmed_rules(
 @router.post("/confirm/{preview_id}", response_model=ApiResponse)
 async def confirm_preview_and_clean(
     preview_id: str,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
@@ -621,26 +860,26 @@ async def confirm_preview_and_clean(
         persistence_mode = "ephemeral"
         resolved_task_id = str(uuid.uuid4())
 
-    if background_tasks is not None:
-        background_tasks.add_task(
-            run_cleaning_workflow,
-            resolved_task_id,
-            None,
-            str(input_path),
-            _build_output_path(resolved_task_id, str(preview_payload.get("output_format") or "parquet")),
-            preview_payload["file_type"],
-            preview_payload["workflow_name"],
-            None,
-            persist_state,
-            str(preview_payload.get("output_format") or "parquet"),
-        )
+    output_format = str(preview_payload.get("output_format") or "parquet")
+    sanitizer_strategy = str(preview_payload.get("sanitizer_strategy") or "none")
+    celery_result = run_cleaning_task.delay(
+        input_path=str(input_path),
+        output_path=_build_output_path(resolved_task_id, output_format),
+        file_type=preview_payload["file_type"],
+        workflow_name=preview_payload["workflow_name"],
+        task_id=resolved_task_id,
+        persist_state=persist_state,
+        output_format=output_format,
+        sanitizer_strategy=sanitizer_strategy,
+    )
     return ApiResponse(
         data={
             "preview_id": preview_id,
             "task_id": resolved_task_id,
+            "celery_task_id": celery_result.id,
             "status": TaskStatus.PENDING.value,
             "workflow_name": preview_payload["workflow_name"],
-            "output_format": preview_payload.get("output_format", "parquet"),
+            "output_format": output_format,
             "input_path": str(input_path),
             "persistence_mode": persistence_mode,
         }
@@ -660,7 +899,19 @@ async def list_tasks(
     except Exception as exc:
         mark_db_unavailable(exc, "Cleaning task listing failed")
         raise HTTPException(status_code=503, detail="数据库暂时不可用") from exc
-    return ApiResponse(data=[CleaningTaskSummary.model_validate(item) for item in tasks])
+
+    from backend.core.graph_state import read_node_progress
+
+    summaries: list[dict[str, Any]] = []
+    for task in tasks:
+        summary = CleaningTaskSummary.model_validate(task).model_dump()
+        if task.status in ("pending", "running"):
+            node_states = await read_node_progress(str(task.id))
+            if node_states:
+                summary["node_states"] = node_states
+        summaries.append(summary)
+
+    return ApiResponse(data=summaries)
 
 
 @router.get("/{task_id}/download")
@@ -706,3 +957,189 @@ async def get_task(
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return ApiResponse(data=CleaningTaskRead.model_validate(task))
+
+
+@router.api_route("/{task_id}", methods=["DELETE"], response_model=ApiResponse)
+async def delete_task(
+    task_id: str,
+    db: AsyncSession = Depends(get_db_session),
+    user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
+) -> ApiResponse:
+    del user
+    if is_db_temporarily_unavailable():
+        raise HTTPException(status_code=503, detail="数据库暂时不可用")
+    try:
+        deleted = await delete_cleaning_task(db, uuid.UUID(task_id))
+    except Exception as exc:
+        mark_db_unavailable(exc, "Cleaning task deletion failed")
+        raise HTTPException(status_code=503, detail="数据库暂时不可用") from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return ApiResponse(data={"task_id": task_id, "deleted": True})
+
+
+@router.post("/ocr-preview", response_model=ApiResponse)
+async def ocr_preview(
+    file: UploadFile = File(...),
+    lang: str = Form("ch_sim,en"),
+    user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
+) -> ApiResponse:
+    """Upload an image, run OCR, and return extracted text for user confirmation."""
+    del user
+    if not _is_image_file(file.filename):
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的文件格式，仅支持图片: {', '.join(sorted(SUPPORTED_IMAGE_SUFFIXES))}",
+        )
+
+    content = await file.read()
+    ocr_agent = OCRAgent(lang=[item.strip() for item in lang.split(",") if item.strip()], gpu=False)
+    context = AgentContext(task_id=f"ocr-preview:{uuid.uuid4()}")
+    result = await ocr_agent.run(
+        payload={
+            "image_bytes": content,
+            "file_suffix": Path(file.filename).suffix if file.filename else ".png",
+        },
+        context=context,
+    )
+
+    if not result.ok:
+        raise HTTPException(status_code=500, detail=result.error or "OCR 识别失败")
+
+    return ApiResponse(data={
+        "file_name": file.filename,
+        "success": result.output.get("success"),
+        "text_lines": result.output.get("text_lines", []),
+        "row_count": result.output.get("row_count", 0),
+        "column_count": result.output.get("column_count", 0),
+    })
+
+
+@router.post("/ocr-upload", response_model=ApiResponse)
+async def ocr_upload_and_clean(
+    file: UploadFile = File(...),
+    workflow_name: str = Form("ocr_clean_flow"),
+    output_format: str = Form("parquet"),
+    lang: str = Form("ch_sim,en"),
+    db: AsyncSession = Depends(get_db_session),
+    user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
+) -> ApiResponse:
+    """Upload an image → OCR → DataFrame → cleaning pipeline."""
+    del user
+    if not _is_image_file(file.filename):
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的文件格式，仅支持图片: {', '.join(sorted(SUPPORTED_IMAGE_SUFFIXES))}",
+        )
+
+    content = await file.read()
+    lang_list = [item.strip() for item in lang.split(",") if item.strip()]
+    ocr_agent = OCRAgent(lang=lang_list, gpu=False)
+    context = AgentContext(task_id=f"ocr-upload:{uuid.uuid4()}")
+    ocr_result = await ocr_agent.run(
+        payload={
+            "image_bytes": content,
+            "file_suffix": Path(file.filename).suffix if file.filename else ".png",
+        },
+        context=context,
+    )
+
+    if not ocr_result.ok:
+        raise HTTPException(status_code=500, detail=ocr_result.error or "OCR 识别失败")
+
+    df_json = ocr_result.output.get("dataframe_json", "[]")
+    try:
+        ocr_dataframe = pd.read_json(pd.io.common.StringIO(df_json), orient="records")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"OCR 结果解析失败: {exc}") from exc
+
+    normalized_output_format = _normalize_output_format(output_format)
+    intermediate_format = "csv"
+    output_file_name = Path(file.filename or "ocr_input.png").stem + f".{intermediate_format}"
+    input_path = _inputs_dir() / f"{uuid.uuid4()}_{output_file_name}"
+    PandasProcessor.write_file(ocr_dataframe, input_path, intermediate_format)
+
+    source_type = _source_type_for_file_type(intermediate_format)
+    task_id = str(uuid.uuid4())
+    data_source_id: str | None = None
+    persist = False
+
+    try:
+        data_source = await create_data_source(
+            db,
+            name=f"ocr-upload:{file.filename or 'ocr_input.png'}",
+            source_type=source_type,
+            connection_info={"path": str(input_path), "file_name": output_file_name, "origin": "ocr"},
+            description="OCR extracted data source from uploaded image.",
+        )
+        data_source_id = str(data_source.id)
+        task = await create_cleaning_task(
+            db,
+            data_source_id=data_source.id,
+            workflow_name=workflow_name,
+            input_config={
+                "input_path": str(input_path),
+                "file_name": output_file_name,
+                "file_type": intermediate_format,
+                "output_format": normalized_output_format,
+                "origin": "ocr",
+                "ocr_lang": lang_list,
+                "ocr_source_file": file.filename,
+            },
+            status=TaskStatus.PENDING,
+        )
+        task_id = str(task.id)
+        persist = True
+    except Exception:
+        persist = False
+
+    if persist:
+        celery_result = run_cleaning_task.delay(
+            input_path=str(input_path),
+            output_path=_build_output_path(task_id, normalized_output_format),
+            file_type=intermediate_format,
+            workflow_name=workflow_name,
+            dataset_id=str(data_source_id),
+            task_id=task_id,
+            persist_state=True,
+            output_format=normalized_output_format,
+        )
+        try:
+            await update_cleaning_task_status(
+                db, task_id=uuid.UUID(task_id), status=TaskStatus.PENDING, celery_task_id=celery_result.id,
+            )
+        except Exception:
+            pass
+        return ApiResponse(
+            data={
+                "task_id": task_id,
+                "celery_task_id": celery_result.id,
+                "workflow_name": workflow_name,
+                "data_source_id": data_source_id,
+                "status": TaskStatus.PENDING.value,
+                "file_name": file.filename,
+                "ocr_row_count": ocr_result.output.get("row_count", 0),
+            }
+        )
+
+    result = await run_cleaning_workflow(
+        task_id=task_id,
+        dataframe=ocr_dataframe,
+        input_path=str(input_path),
+        output_path=_build_output_path(task_id, normalized_output_format),
+        file_type=intermediate_format,
+        workflow_name=workflow_name,
+        persist_state=False,
+        output_format=normalized_output_format,
+    )
+    return ApiResponse(
+        data={
+            "task_id": task_id,
+            "workflow_name": workflow_name,
+            "status": "completed",
+            "file_name": file.filename,
+            "ocr_row_count": ocr_result.output.get("row_count", 0),
+            "quality_report": result.get("quality_report"),
+        }
+    )
+

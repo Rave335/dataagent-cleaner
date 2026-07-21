@@ -76,17 +76,18 @@ class MetaAgent:
         profile: dict[str, Any] | None = None,
         file_size_bytes: int | None = None,
     ) -> str:
+        """当前仅支持 pandas 引擎，分块策略通过 chunk_policy 实现并行。"""
+        return "pandas"
+
+    def get_chunking_policy(self, workflow: WorkflowDefinition) -> dict[str, Any]:
         engine_policy = workflow.engine_policy or {}
-        profile = profile or {}
-        row_count = int(profile.get("row_count") or 0)
-        spark_threshold = int(engine_policy.get("spark_threshold_rows") or 1_000_000)
-        file_threshold_mb = engine_policy.get("spark_threshold_file_mb")
-        file_threshold_bytes = int(file_threshold_mb * 1024 * 1024) if file_threshold_mb is not None else None
-        if row_count >= spark_threshold:
-            return str(engine_policy.get("large_data") or "spark")
-        if file_size_bytes is not None and file_threshold_bytes is not None and file_size_bytes >= file_threshold_bytes:
-            return str(engine_policy.get("large_data") or "spark")
-        return str(engine_policy.get("small_data") or "pandas")
+        return {
+            "enabled": bool(engine_policy.get("chunk_enabled", False)),
+            "threshold": int(engine_policy.get("chunk_threshold_rows", 50_000)),
+            "chunk_size": int(engine_policy.get("chunk_size_rows", 50_000)),
+            "dedup_on_merge": bool(engine_policy.get("dedup_on_merge", False)),
+            "dedup_subset": list(engine_policy.get("dedup_on_merge_subset") or []),
+        }
 
     def should_run_semantic(self, state: CleaningGraphState, workflow: WorkflowDefinition) -> bool:
         policy = workflow.semantic_policy

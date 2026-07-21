@@ -45,6 +45,7 @@ class SanitizerAgent(BaseAgent):
         dataframe = self._resolve_dataframe(payload)
         strategy = payload.get("strategy", "hash")
         explicit_columns = payload.get("columns")
+        exclude_columns: list[str] = payload.get("exclude_columns") or []
         detection_threshold = float(payload.get("detection_threshold", 0.6))
 
         detected = self.detect_sensitive_columns(
@@ -52,6 +53,8 @@ class SanitizerAgent(BaseAgent):
             explicit_columns=explicit_columns,
             detection_threshold=detection_threshold,
         )
+        for col in exclude_columns:
+            detected.pop(col, None)
         sanitized, report = self.sanitize_dataframe(dataframe, detected, strategy=strategy)
 
         output_path = payload.get("output_path")

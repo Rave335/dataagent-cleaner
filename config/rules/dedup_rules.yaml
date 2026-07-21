@@ -9,3 +9,17 @@ rules:
         - email
         - phone
       keep: first
+      method: exact
+
+  - name: fuzzy_dedup_contacts
+    description: Fuzzy dedup contacts with similarity >= 90%.
+    enabled: true
+    priority: 75
+    action: remove_duplicates
+    params:
+      subset:
+        - email
+        - phone
+      keep: first
+      method: fuzzy
+      threshold: 0.90

@@ -51,8 +51,6 @@ export function DataSourcesPage() {
   const dataSourceQuery = useQuery({
     queryKey: ["data-sources"],
     queryFn: listDataSources,
-    refetchInterval: 10000,
-    staleTime: 15000,
     placeholderData: []
   });
 

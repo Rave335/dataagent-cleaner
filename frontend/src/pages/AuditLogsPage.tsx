@@ -41,7 +41,6 @@ export function AuditLogsPage() {
         path: filters.path,
         method: filters.method,
       }),
-    staleTime: 30_000,
     placeholderData: { total: 0, page: 1, page_size: 20, items: [] },
   });
 

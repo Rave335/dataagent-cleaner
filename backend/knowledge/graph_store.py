@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable
+from datetime import date, datetime, time
 from typing import Any
 
 from neo4j import GraphDatabase
 from neo4j.exceptions import Neo4jError
+from neo4j.time import Date as NeoDate, DateTime as NeoDateTime, Time as NeoTime
 
 from backend.common.logger import get_logger
 
@@ -43,7 +45,7 @@ class GraphStore:
         try:
             with self._driver.session(database=self.database) as session:
                 result = session.run(query, parameters or {})
-                return [record.data() for record in result]
+                return [_serialize_neo4j_value(record.data()) for record in result]
         except Neo4jError as exc:
             logger.error("Neo4j query failed: %s", exc)
             raise
@@ -142,3 +144,17 @@ class GraphStore:
             """,
             {"keyword": keyword, "limit": limit},
         )
+
+
+def _serialize_neo4j_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _serialize_neo4j_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_serialize_neo4j_value(item) for item in value]
+    if isinstance(value, NeoDateTime):
+        return value.isoformat()
+    if isinstance(value, NeoDate):
+        return value.isoformat()
+    if isinstance(value, NeoTime):
+        return value.isoformat()
+    return value

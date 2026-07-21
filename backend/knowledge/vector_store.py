@@ -12,6 +12,17 @@ from backend.common.logger import get_logger
 
 logger = get_logger("knowledge.vector_store")
 
+_DEFAULT_SEPARATORS = [
+    "\n## ",
+    "\n### ",
+    "\n#### ",
+    "\n\n",
+    "\n",
+    ". ",
+    " ",
+    "",
+]
+
 
 class VectorStore:
     def __init__(
@@ -187,7 +198,13 @@ class VectorStore:
                 logger.warning("Failed to load parent document index: %s", exc)
 
     @staticmethod
-    def _split_text(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
+    def _split_text(
+        text: str,
+        chunk_size: int = 800,
+        chunk_overlap: int = 120,
+        *,
+        separators: list[str] | None = None,
+    ) -> list[str]:
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive.")
         if chunk_overlap < 0 or chunk_overlap >= chunk_size:
@@ -199,12 +216,67 @@ class VectorStore:
         if len(normalized) <= chunk_size:
             return [normalized]
 
+        seps = separators or _DEFAULT_SEPARATORS
+        return VectorStore._recursive_split(normalized, seps, chunk_size, chunk_overlap)
+
+    @staticmethod
+    def _recursive_split(
+        text: str,
+        separators: list[str],
+        chunk_size: int,
+        chunk_overlap: int,
+    ) -> list[str]:
+        if not separators:
+            return VectorStore._fixed_window_split(text, chunk_size, chunk_overlap)
+
+        sep = separators[0]
+        remaining_seps = separators[1:]
+
+        if sep == "":
+            return VectorStore._fixed_window_split(text, chunk_size, chunk_overlap)
+
+        splits = text.split(sep)
+
         chunks: list[str] = []
+        current: list[str] = []
+
+        for split in splits:
+            candidate = sep.join(current + [split]) if current else split
+            if len(candidate) <= chunk_size:
+                current.append(split)
+            else:
+                if current:
+                    chunks.append(sep.join(current))
+                    current = []
+                if len(split) > chunk_size:
+                    chunks.extend(
+                        VectorStore._recursive_split(
+                            split, remaining_seps, chunk_size, chunk_overlap
+                        )
+                    )
+                else:
+                    current = [split]
+
+        if current:
+            chunks.append(sep.join(current))
+
+        if chunk_overlap > 0 and len(chunks) > 1:
+            overlapped: list[str] = [chunks[0]]
+            for i in range(1, len(chunks)):
+                overlap_text = chunks[i - 1][-chunk_overlap:]
+                overlapped.append(overlap_text + "\n" + chunks[i])
+            return overlapped
+
+        return chunks
+
+    @staticmethod
+    def _fixed_window_split(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
+        if len(text) <= chunk_size:
+            return [text]
+        chunks = []
         start = 0
-        while start < len(normalized):
-            end = min(start + chunk_size, len(normalized))
-            chunks.append(normalized[start:end])
-            if end == len(normalized):
-                break
-            start = end - chunk_overlap
+        while start < len(text):
+            end = min(start + chunk_size, len(text))
+            chunks.append(text[start:end])
+            start += chunk_size - chunk_overlap
         return chunks

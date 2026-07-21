@@ -181,9 +181,49 @@ class RuleEngine:
     def _remove_duplicates(self, df: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, int, dict[str, Any]]:
         subset = params.get("subset")
         keep = params.get("keep", "first")
+        method = params.get("method", "exact")
+
+        if method == "exact" or not subset:
+            before = len(df)
+            df = df.drop_duplicates(subset=subset, keep=keep).reset_index(drop=True)
+            return df, before - len(df), {"subset": subset, "keep": keep, "method": "exact"}
+
+        threshold = float(params.get("threshold", 0.9))
+        from difflib import SequenceMatcher
+
+        composite = df[subset].fillna("").astype(str).agg(" | ".join, axis=1).tolist()
+        n = len(composite)
+
+        buckets: dict[str, list[int]] = {}
+        for i, key in enumerate(composite):
+            bucket_key = key[:3].lower()
+            buckets.setdefault(bucket_key, []).append(i)
+
+        keep_mask = [True] * n
+        for bucket_indices in buckets.values():
+            for i in range(len(bucket_indices)):
+                if not keep_mask[bucket_indices[i]]:
+                    continue
+                for j in range(i + 1, len(bucket_indices)):
+                    if not keep_mask[bucket_indices[j]]:
+                        continue
+                    similarity = SequenceMatcher(
+                        None,
+                        composite[bucket_indices[i]].lower(),
+                        composite[bucket_indices[j]].lower(),
+                    ).ratio()
+                    if similarity >= threshold:
+                        keep_mask[bucket_indices[j]] = False
+
         before = len(df)
-        df = df.drop_duplicates(subset=subset, keep=keep).reset_index(drop=True)
-        return df, before - len(df), {"subset": subset, "keep": keep}
+        df = df[keep_mask].reset_index(drop=True)
+        removed = before - len(df)
+        return df, removed, {
+            "subset": subset,
+            "keep": keep,
+            "method": "fuzzy",
+            "threshold": threshold,
+        }
 
     def _fill_null(self, df: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, int, dict[str, Any]]:
         columns = self._columns(df, params)

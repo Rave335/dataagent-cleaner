@@ -4,7 +4,10 @@ import {
   MessageOutlined,
   PlayCircleOutlined,
   RobotOutlined,
-  SendOutlined
+  ScanOutlined,
+  SendOutlined,
+  ThunderboltOutlined,
+  DeleteOutlined
 } from "@ant-design/icons";
 import {
   Alert,
@@ -15,25 +18,27 @@ import {
   Empty,
   Input,
   List,
+  message,
   Row,
   Select,
   Space,
   Statistic,
+  Table,
   Tag,
   Timeline,
   Typography,
   Upload,
-  message
 } from "antd";
 import { useMutation } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { PageIntro } from "@/components/common/PageIntro";
 import { RuleConfirmationPanel } from "@/components/cleaning/RuleConfirmationPanel";
 import { DiffTable } from "@/components/preview/DiffTable";
 import { WorkflowGraph, type WorkflowNodeState } from "@/components/workflow/WorkflowGraph";
-import { confirmPreview, planCleaning, previewCleaning, previewWithRules } from "@/services/api/cleaning";
+import { confirmPreview, ocrPreview, ocrUpload, planCleaning, previewCleaning, previewWithRules, batchUpload } from "@/services/api/cleaning";
+import type { OCRPreviewResult } from "@/services/api/cleaning";
 import type {
   CleaningConversationMessage,
   CleaningPlan,
@@ -48,10 +53,23 @@ const OUTPUT_FORMAT_OPTIONS = [
   { label: "Parquet", value: "parquet" },
   { label: "CSV", value: "csv" },
   { label: "Excel (.xlsx)", value: "xlsx" },
-  { label: "JSON", value: "json" }
+  { label: "JSON", value: "json" },
+  { label: "Markdown (RAG 推荐)", value: "md" },
+  { label: "文本 (逐行)", value: "txt" },
 ];
 
-const WORKFLOW_OPTIONS = [{ label: "default_clean_flow", value: "default_clean_flow" }];
+const WORKFLOW_OPTIONS = [
+  { label: "default_clean_flow", value: "default_clean_flow" },
+  { label: "ocr_clean_flow (图片OCR清洗)", value: "ocr_clean_flow" },
+];
+
+const SANITIZER_OPTIONS = [
+  { label: "不脱敏 (保留原始值)", value: "none" },
+  { label: "保留后4位 (****1234)", value: "last4" },
+  { label: "哈希化 (SHA256)", value: "hash" },
+  { label: "令牌化 (可逆)", value: "tokenize" },
+  { label: "完全替换 [REDACTED]", value: "redact" },
+];
 
 const INITIAL_MESSAGE: CleaningConversationMessage = {
   role: "assistant",
@@ -60,16 +78,37 @@ const INITIAL_MESSAGE: CleaningConversationMessage = {
 };
 
 export function UploadPreviewPage() {
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [messages, setMessages] = useState<CleaningConversationMessage[]>([INITIAL_MESSAGE]);
   const [draft, setDraft] = useState("");
   const [workflowName, setWorkflowName] = useState("default_clean_flow");
   const [outputFormat, setOutputFormat] = useState("parquet");
+  const outputFormatRef = useRef(outputFormat);
+  outputFormatRef.current = outputFormat;
+  const [sanitizerStrategy, setSanitizerStrategy] = useState("none");
   const [planResponse, setPlanResponse] = useState<CleaningPlanResponse | null>(null);
   const [assistantPlan, setAssistantPlan] = useState<CleaningPlan | null>(null);
   const [previewData, setPreviewData] = useState<UploadPreviewRead | null>(null);
   const [confirmedRules, setConfirmedRules] = useState<RuleSuggestion[] | null>(null);
+  const [ocrResult, setOCRResult] = useState<OCRPreviewResult | null>(null);
+  const [questionResponses, setQuestionResponses] = useState<Record<number, string>>({});
   const navigate = useNavigate();
+
+  const isSingleImage = selectedFiles.length === 1 && /\.(png|jpg|jpeg|tiff|tif|bmp|webp)$/i.test(selectedFiles[0].name);
+
+  const clearState = () => {
+    setPlanResponse(null);
+    setAssistantPlan(null);
+    setPreviewData(null);
+    setConfirmedRules(null);
+    setOCRResult(null);
+    setQuestionResponses({});
+  };
+
+  const removeFile = (index: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
+    clearState();
+  };
 
   const planMutation = useMutation({
     mutationFn: planCleaning,
@@ -77,9 +116,11 @@ export function UploadPreviewPage() {
       setPlanResponse(payload);
       setAssistantPlan(payload.plan);
       setWorkflowName(payload.plan.workflow_name);
-      setOutputFormat(payload.plan.output_format);
+      // 保留用户在 UI 中手动选择的输出格式，不因 LLM 返回的计划而覆盖
+      if (payload.plan.sanitizer_strategy) setSanitizerStrategy(payload.plan.sanitizer_strategy);
       setConfirmedRules(null);
       setPreviewData(null);
+      setQuestionResponses({});
       setMessages((current) => [...current, { role: "assistant", content: payload.assistant_message }]);
       message.success("方案已生成");
     },
@@ -121,6 +162,47 @@ export function UploadPreviewPage() {
     }
   });
 
+  const ocrPreviewMutation = useMutation({
+    mutationFn: (file: File) => ocrPreview(file),
+    onSuccess: (payload) => {
+      setOCRResult(payload);
+      message.success(`OCR 识别完成，共提取 ${payload.row_count} 行文本`);
+    },
+    onError: (error) => {
+      message.error(getErrorMessage(error));
+    }
+  });
+
+  const ocrUploadMutation = useMutation({
+    mutationFn: (file: File) => {
+      console.log("[OCR Upload] outputFormat =", outputFormatRef.current);
+      return ocrUpload({ file, workflowName, outputFormat: outputFormatRef.current });
+    },
+    onSuccess: (payload) => {
+      message.success(`OCR 清洗任务已提交，共 ${payload.ocr_row_count} 行`);
+      navigate(`/tasks/${payload.task_id}`);
+    },
+    onError: (error) => {
+      message.error(getErrorMessage(error));
+    }
+  });
+
+  const batchUploadMutation = useMutation({
+    mutationFn: () =>
+      batchUpload({ files: selectedFiles, workflowName, outputFormat: outputFormatRef.current }),
+    onSuccess: (payload) => {
+      message.success(`批量上传完成：${payload.total} 个任务已提交`);
+      if (payload.tasks.length === 1) {
+        navigate(`/tasks/${payload.tasks[0].task_id}`);
+      } else {
+        navigate("/tasks");
+      }
+    },
+    onError: (error) => {
+      message.error(getErrorMessage(error));
+    }
+  });
+
   const nodeStates = useMemo<Record<string, WorkflowNodeState>>(() => {
     const history = previewData?.preview_summary?.node_history || [];
     return history.reduce<Record<string, WorkflowNodeState>>((acc, item) => {
@@ -138,39 +220,50 @@ export function UploadPreviewPage() {
 
   const handlePlan = () => {
     const content = draft.trim();
-    if (!content) {
-      message.error("请输入清洗需求");
-      return;
+
+    const hasResponses = Object.values(questionResponses).some((v) => v.trim());
+    let userContent = content;
+    if (hasResponses) {
+      const qaPairs = Object.entries(questionResponses)
+        .filter(([_, v]) => v.trim())
+        .map(([idx, v]) => `Q${Number(idx) + 1}: ${assistantPlan?.follow_up_questions?.[Number(idx)] || ""}\nA: ${v}`)
+        .join("\n\n");
+      userContent = content
+        ? `${content}\n\n补充确认：\n${qaPairs}`
+        : `补充确认：\n${qaPairs}`;
     }
 
-    const nextMessages = [...messages, { role: "user", content } as CleaningConversationMessage];
+    const nextMessages = [...messages, { role: "user", content: userContent } as CleaningConversationMessage];
     setMessages(nextMessages);
     setDraft("");
+    setQuestionResponses({});
     planMutation.mutate({
-      file: selectedFile,
-      userGoal: content,
+      files: selectedFiles.length > 0 ? selectedFiles : null,
+      userGoal: userContent,
       workflowName,
       outputFormat,
+      sanitizerStrategy,
       messages: nextMessages
     });
   };
 
   const handleConfirmRules = (rules: RuleSuggestion[]) => {
-    if (!selectedFile) {
+    if (selectedFiles.length === 0) {
       message.error("请先上传待清洗文件");
       return;
     }
     setConfirmedRules(rules);
     previewWithRulesMutation.mutate({
-      file: selectedFile,
+      files: selectedFiles,
       workflowName,
       outputFormat,
+      sanitizerStrategy,
       confirmedRules: rules,
     });
   };
 
   const handlePreview = () => {
-    if (!selectedFile) {
+    if (selectedFiles.length === 0) {
       message.error("请先上传待清洗文件");
       return;
     }
@@ -179,9 +272,10 @@ export function UploadPreviewPage() {
       return;
     }
     previewMutation.mutate({
-      file: selectedFile,
+      files: selectedFiles,
       workflowName,
       outputFormat,
+      sanitizerStrategy,
       assistantPlan
     });
   };
@@ -206,31 +300,62 @@ export function UploadPreviewPage() {
           <Card bordered={false} title="1. 和清洗助手对话">
             <Space direction="vertical" size={16} style={{ width: "100%" }}>
               <Upload.Dragger
-                multiple={false}
-                maxCount={1}
+                multiple={true}
+                fileList={selectedFiles.map((file, idx) => ({
+                  uid: `${idx}-${file.name}`,
+                  name: file.name,
+                  status: "done" as const,
+                  originFileObj: file,
+                }))}
                 beforeUpload={(file) => {
-                  setSelectedFile(file);
-                  setPlanResponse(null);
-                  setAssistantPlan(null);
-                  setPreviewData(null);
+                  setSelectedFiles((prev) => [...prev, file]);
+                  clearState();
                   return false;
                 }}
-                onRemove={() => {
-                  setSelectedFile(null);
-                  setPlanResponse(null);
-                  setAssistantPlan(null);
-                  setPreviewData(null);
+                onRemove={(uploadFile) => {
+                  const idx = selectedFiles.findIndex(
+                    (f) => f.name === uploadFile.name && f.size === uploadFile.size
+                  );
+                  if (idx !== -1) removeFile(idx);
                 }}
               >
                 <p className="ant-upload-drag-icon">
                   <InboxOutlined />
                 </p>
-                <p className="ant-upload-text">上传 CSV / Excel / JSON / Parquet，助手会先分析样本</p>
-                <p className="ant-upload-hint">不上传文件也能先确认方案，再补样本进入预览。</p>
+                <p className="ant-upload-text">上传 CSV / Excel / JSON / Parquet / 图片 (PNG/JPG/TIFF/BMP)</p>
+                <p className="ant-upload-hint">支持多文件同时上传。多个同结构文件将自动合并处理。</p>
               </Upload.Dragger>
 
+              {selectedFiles.length > 0 && (
+                <List
+                  size="small"
+                  bordered
+                  dataSource={selectedFiles}
+                  renderItem={(file, idx) => (
+                    <List.Item
+                      actions={[
+                        <Button
+                          key="remove"
+                          type="text"
+                          size="small"
+                          danger
+                          icon={<DeleteOutlined />}
+                          onClick={() => removeFile(idx)}
+                        />
+                      ]}
+                    >
+                      <Typography.Text>{file.name}</Typography.Text>
+                      <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                        ({(file.size / 1024).toFixed(1)} KB)
+                      </Typography.Text>
+                    </List.Item>
+                  )}
+                  style={{ marginTop: 8 }}
+                />
+              )}
+
               <Row gutter={[12, 12]}>
-                <Col xs={24} md={12}>
+                <Col xs={24} md={8}>
                   <Typography.Text strong>工作流</Typography.Text>
                   <Select
                     style={{ width: "100%", marginTop: 8 }}
@@ -239,7 +364,7 @@ export function UploadPreviewPage() {
                     options={WORKFLOW_OPTIONS}
                   />
                 </Col>
-                <Col xs={24} md={12}>
+                <Col xs={24} md={8}>
                   <Typography.Text strong>输出格式</Typography.Text>
                   <Select
                     style={{ width: "100%", marginTop: 8 }}
@@ -248,7 +373,84 @@ export function UploadPreviewPage() {
                     options={OUTPUT_FORMAT_OPTIONS}
                   />
                 </Col>
+                <Col xs={24} md={8}>
+                  <Typography.Text strong>脱敏级别</Typography.Text>
+                  <Select
+                    style={{ width: "100%", marginTop: 8 }}
+                    value={sanitizerStrategy}
+                    onChange={setSanitizerStrategy}
+                    options={SANITIZER_OPTIONS}
+                  />
+                </Col>
               </Row>
+
+              {isSingleImage ? (
+                <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                  <Button
+                    type="primary"
+                    icon={<ScanOutlined />}
+                    loading={ocrPreviewMutation.isPending}
+                    onClick={() => ocrPreviewMutation.mutate(selectedFiles[0])}
+                    block
+                  >
+                    OCR 预览（先看识别结果再清洗）
+                  </Button>
+                  <Button
+                    icon={<PlayCircleOutlined />}
+                    loading={ocrUploadMutation.isPending}
+                    onClick={() => ocrUploadMutation.mutate(selectedFiles[0])}
+                    block
+                  >
+                    直接 OCR 清洗（识别后直接进入清洗流水线）
+                  </Button>
+                  {ocrResult ? (
+                    <Card size="small" title={`OCR 预览结果：${ocrResult.file_name}`}>
+                      <Descriptions column={2} size="small">
+                        <Descriptions.Item label="提取行数">{ocrResult.row_count}</Descriptions.Item>
+                        <Descriptions.Item label="字段数">{ocrResult.column_count}</Descriptions.Item>
+                      </Descriptions>
+                      <div style={{ maxHeight: 260, overflow: "auto", marginTop: 12 }}>
+                        <Table
+                          rowKey="line_index"
+                          dataSource={ocrResult.text_lines.slice(0, 30)}
+                          columns={[
+                            { title: "#", dataIndex: "line_index", width: 50 },
+                            { title: "提取文字", dataIndex: "text", ellipsis: true },
+                            {
+                              title: "置信度",
+                              dataIndex: "confidence",
+                              width: 80,
+                              render: (v: number) => {
+                                const valid = v != null && !Number.isNaN(v) && v >= 0;
+                                const color = valid ? (v > 0.8 ? "success" : v > 0.5 ? "warning" : "error") : "default";
+                                return (
+                                  <Tag color={color}>
+                                    {valid ? `${(v * 100).toFixed(0)}%` : "N/A"}
+                                  </Tag>
+                                );
+                              },
+                            },
+                          ]}
+                          size="small"
+                          pagination={false}
+                        />
+                      </div>
+                    </Card>
+                  ) : null}
+                </Space>
+              ) : null}
+
+              {selectedFiles.length > 0 && (
+                <Button
+                  icon={<ThunderboltOutlined />}
+                  loading={batchUploadMutation.isPending}
+                  onClick={() => batchUploadMutation.mutate()}
+                  block
+                  style={{ marginTop: 4 }}
+                >
+                  批量直接清洗（跳过对话，{selectedFiles.length} 个文件直接提交任务）
+                </Button>
+              )}
 
               <div className="chat-thread">
                 {messages.map((item, index) => (
@@ -287,11 +489,19 @@ export function UploadPreviewPage() {
             <Space direction="vertical" size={16} style={{ width: "100%" }}>
               <Card bordered={false} title="2. 助手生成的清洗方案">
                 <Descriptions column={2} size="small">
-                  <Descriptions.Item label="工作流">{assistantPlan.workflow_name}</Descriptions.Item>
+                  <Descriptions.Item label="工作流">
+                    <Select
+                      size="small"
+                      value={workflowName}
+                      onChange={(v) => setWorkflowName(v)}
+                      options={WORKFLOW_OPTIONS}
+                      style={{ width: 220 }}
+                    />
+                  </Descriptions.Item>
                   <Descriptions.Item label="输出格式">{assistantPlan.output_format}</Descriptions.Item>
                   <Descriptions.Item label="风险等级">
                     <Tag color={assistantPlan.risk_level === "high" ? "error" : assistantPlan.risk_level === "medium" ? "warning" : "success"}>
-                      {assistantPlan.risk_level}
+                      {{ low: "低", medium: "中", high: "高" }[assistantPlan.risk_level] ?? assistantPlan.risk_level}
                     </Tag>
                   </Descriptions.Item>
                   <Descriptions.Item label="语义修复">
@@ -349,12 +559,27 @@ export function UploadPreviewPage() {
 
                 <div className="plan-section">
                   <Typography.Text strong>待确认问题</Typography.Text>
-                  <List
-                    size="small"
-                    dataSource={assistantPlan.follow_up_questions}
-                    locale={{ emptyText: "当前方案信息已足够进入预览。" }}
-                    renderItem={(item) => <List.Item>{item}</List.Item>}
-                  />
+                  {assistantPlan.follow_up_questions.length > 0 ? (
+                    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                      {assistantPlan.follow_up_questions.map((question, idx) => (
+                        <div key={idx}>
+                          <Typography.Text style={{ display: "block", marginBottom: 4 }}>
+                            {idx + 1}. {question}
+                          </Typography.Text>
+                          <Input.TextArea
+                            rows={2}
+                            placeholder="输入你的回答或选择..."
+                            value={questionResponses[idx] || ""}
+                            onChange={(e) =>
+                              setQuestionResponses((prev) => ({ ...prev, [idx]: e.target.value }))
+                            }
+                          />
+                        </div>
+                      ))}
+                    </Space>
+                  ) : (
+                    <Typography.Text type="secondary">当前方案信息已足够进入预览。</Typography.Text>
+                  )}
                 </div>
 
                 {planResponse?.knowledge_context ? (

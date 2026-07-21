@@ -52,26 +52,21 @@ export function DashboardPage() {
   const healthQuery = useQuery({
     queryKey: ["health"],
     queryFn: getHealthCheck,
-    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
   const taskQuery = useQuery({
     queryKey: ["cleaning", "tasks"],
     queryFn: listCleaningTasks,
-    refetchInterval: 5000,
-    staleTime: 15_000,
     placeholderData: [],
   });
   const dataSourceQuery = useQuery({
     queryKey: ["data-sources"],
     queryFn: listDataSources,
-    refetchInterval: 10000,
-    staleTime: 15000,
     placeholderData: [],
   });
   const ruleQuery = useQuery({
     queryKey: ["rules"],
     queryFn: listRules,
-    staleTime: 30_000,
     placeholderData: [],
   });
 
@@ -182,7 +177,11 @@ export function DashboardPage() {
           </Card>
         </Col>
         <Col xs={24} xl={8}>
-          <SystemHealthPanel health={healthQuery.data} />
+          <SystemHealthPanel
+            health={healthQuery.data}
+            loading={healthQuery.isFetching}
+            onRefresh={() => healthQuery.refetch()}
+          />
         </Col>
       </Row>
 

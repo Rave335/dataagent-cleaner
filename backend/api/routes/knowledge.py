@@ -19,7 +19,7 @@ from backend.models.schemas import ApiResponse
 logger = get_logger("api.knowledge")
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
-DEPENDENCY_TIMEOUT_SECONDS = max(float(os.getenv("KNOWLEDGE_CHECK_TIMEOUT_SECONDS", "1.0")), 0.1)
+DEPENDENCY_TIMEOUT_SECONDS = max(float(os.getenv("KNOWLEDGE_CHECK_TIMEOUT_SECONDS", "5.0")), 0.1)
 DEPENDENCY_BACKOFF_SECONDS = max(float(os.getenv("KNOWLEDGE_CHECK_BACKOFF_SECONDS", "30")), 1.0)
 _dependency_unavailable_until: dict[str, float] = {"neo4j": 0.0, "chroma": 0.0}
 
@@ -95,12 +95,10 @@ async def search_knowledge(
     try:
         result = await asyncio.wait_for(
             asyncio.to_thread(rag.retrieve, query=q, limit=limit),
-            timeout=DEPENDENCY_TIMEOUT_SECONDS * 2,
+            timeout=DEPENDENCY_TIMEOUT_SECONDS * 4,
         )
     except Exception as exc:
         logger.warning("GraphRAG retrieval failed: %s", exc)
-        _mark_dependency_unavailable("neo4j")
-        _mark_dependency_unavailable("chroma")
         return {
             "code": 0,
             "message": "GraphRAG retrieval degraded",

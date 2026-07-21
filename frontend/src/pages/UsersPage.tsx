@@ -49,7 +49,6 @@ export function UsersPage() {
   const usersQuery = useQuery({
     queryKey: ["admin", "users"],
     queryFn: listUsers,
-    staleTime: 30_000,
     placeholderData: [],
   });
 
@@ -57,7 +56,6 @@ export function UsersPage() {
     queryKey: ["admin", "users", selectedId],
     queryFn: () => getUser(selectedId as string),
     enabled: Boolean(selectedId),
-    staleTime: 30_000,
   });
 
   const roleMutation = useMutation({

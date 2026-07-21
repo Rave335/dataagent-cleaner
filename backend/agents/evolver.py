@@ -6,9 +6,22 @@ import os
 import uuid
 from typing import Any
 
+import pandas as pd
+
 from backend.agents.base import AgentContext, BaseAgent
 from backend.knowledge.graph_rag import GraphRAG
 from backend.knowledge.memory import MemoryBlackboard
+
+
+def _serialize_for_neo4j(value: Any) -> Any:
+    """Convert nested dicts/lists to primitives for Neo4j property storage."""
+    if isinstance(value, dict):
+        return {k: _serialize_for_neo4j(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_serialize_for_neo4j(item) for item in value]
+    if isinstance(value, (int, float, str, bool, type(None))):
+        return value
+    return str(value)
 
 
 class EvolverAgent(BaseAgent):
@@ -61,6 +74,27 @@ class EvolverAgent(BaseAgent):
                 warnings.append(f"knowledge_writeback_failed: {exc}")
                 self.logger.warning("Knowledge writeback failed for task %s: %s", context.task_id, exc)
 
+        indexed_rows = 0
+        if self.enable_remote_writeback:
+            dataframe = payload.get("dataframe")
+            if isinstance(dataframe, pd.DataFrame) and len(dataframe) > 0:
+                cols_meta = (
+                    payload.get("profile", {}).get("columns", {})
+                    if isinstance(payload.get("profile"), dict)
+                    else {}
+                )
+                try:
+                    indexed_rows = await self._index_cleaned_data(
+                        dataframe,
+                        dataset_id=context.dataset_id or context.task_id,
+                        task_id=context.task_id,
+                        quality_report=payload.get("quality_report", {}),
+                        column_metadata=cols_meta,
+                    )
+                except Exception as exc:
+                    warnings.append(f"data_indexing_failed: {exc}")
+                    self.logger.warning("Data indexing failed for task %s: %s", context.task_id, exc)
+
         result = {
             "writeback_enabled": self.enable_remote_writeback,
             "dataset_id": dataset_id,
@@ -68,6 +102,7 @@ class EvolverAgent(BaseAgent):
             "rule_count": len(rules),
             "prepared_case_id": case_payload["case_id"],
             "persisted": persisted,
+            "indexed_rows": indexed_rows,
             "warnings": warnings,
             "fields": fields,
             "rules": rules,
@@ -78,6 +113,45 @@ class EvolverAgent(BaseAgent):
             await self.memory.set_json("evolver", context.task_id, result)
 
         return result
+
+    async def _index_cleaned_data(
+        self,
+        df: pd.DataFrame,
+        dataset_id: str,
+        task_id: str,
+        quality_report: dict[str, Any],
+        column_metadata: dict[str, Any],
+        max_rows: int = 10_000,
+    ) -> int:
+        from backend.data_engine.text_serializer import TextSerializer
+
+        max_rows_env = int(os.getenv("MAX_KB_ROWS", str(max_rows)))
+        effective_max = max_rows_env if max_rows_env > 0 else max_rows
+
+        markdown = TextSerializer.to_markdown(
+            df,
+            dataset_id=dataset_id,
+            task_id=task_id,
+            quality_report=quality_report,
+            column_metadata=column_metadata,
+            max_rows=effective_max,
+        )
+
+        parent_id = f"data:{dataset_id}:{task_id}"
+        self.graph_rag.vector_store.add_parent_document(
+            parent_id=parent_id,
+            document=markdown,
+            metadata={
+                "kind": "cleaned_data",
+                "dataset_id": dataset_id,
+                "task_id": task_id,
+                "row_count": len(df),
+                "column_count": len(df.columns),
+                "quality_score": str(quality_report.get("overall_score", "N/A")),
+                "columns": ", ".join(df.columns),
+            },
+        )
+        return min(len(df), effective_max)
 
     def _persist(
         self,
@@ -149,6 +223,8 @@ class EvolverAgent(BaseAgent):
             name = str(item.get("name") or item.get("action") or "rule")
             action = str(item.get("action") or "unknown")
             details = item.get("details") or {}
+            # Neo4j properties only accept primitives — serialize nested dicts
+            serializable_details = _serialize_for_neo4j(details)
             touched_columns = self._extract_columns(details)
             field_ids = [f"{dataset_id}:{column}" for column in touched_columns]
             rule_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{workflow_name}:{name}:{action}"))
@@ -162,7 +238,7 @@ class EvolverAgent(BaseAgent):
                         "workflow_name": workflow_name,
                         "status": item.get("status"),
                         "affected_rows": item.get("affected_rows"),
-                        "details": details,
+                        "details": serializable_details,
                     },
                 }
             )

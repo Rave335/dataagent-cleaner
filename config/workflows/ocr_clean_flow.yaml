@@ -1,0 +1,32 @@
+workflow_name: ocr_clean_flow
+description: "OCR text extraction → profile → rule clean → validate"
+entry_point: profiler
+
+engine_policy:
+  small_data: pandas
+  large_data: spark
+  spark_threshold_rows: 1000000
+  spark_threshold_file_mb: 100
+  chunk_enabled: true
+  chunk_threshold_rows: 50000
+  chunk_size_rows: 50000
+
+topology:
+  - node: profiler
+    next: rule_caller
+  - node: rule_caller
+    next: sanitizer
+  - node: sanitizer
+    next: validator
+  - node: validator
+    next: evolver
+  - node: evolver
+
+semantic_policy:
+  enabled: false
+  insert_after: sanitizer
+  semantic_node: semantic_caller
+  enable_when:
+    risk_level:
+      - high
+    rule_errors_gte: 10

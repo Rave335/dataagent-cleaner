@@ -46,6 +46,7 @@ class PlanningAgent(BaseAgent):
         source_type = self._infer_source_type(file_type=file_type, file_name=file_name)
         requested_output_format = self._optional_text(payload.get("output_format"))
         output_format = self._infer_output_format(requested_output_format, user_goal=user_goal, file_type=file_type)
+        sanitizer_strategy = self._optional_text(payload.get("sanitizer_strategy")) or "none"
         columns = self._normalize_columns(payload.get("columns"))
         sample_rows = self._normalize_sample_rows(payload.get("sample_rows"))
         row_count = self._normalize_row_count(payload.get("row_count"))
@@ -75,6 +76,7 @@ class PlanningAgent(BaseAgent):
             workflow_name=workflow_name,
             requested_output_format=requested_output_format,
             output_format=output_format,
+            sanitizer_strategy=sanitizer_strategy,
             source_type=source_type,
             columns=columns,
             sample_rows=sample_rows,
@@ -161,7 +163,7 @@ class PlanningAgent(BaseAgent):
     @staticmethod
     def _infer_output_format(requested_output_format: Any, user_goal: str, file_type: str | None) -> str:
         normalized = str(requested_output_format or "").strip().lower()
-        aliases = {"excel": "xlsx", "xls": "xlsx", "csv": "csv", "json": "json", "parquet": "parquet", "xlsx": "xlsx"}
+        aliases = {"excel": "xlsx", "xls": "xlsx", "csv": "csv", "json": "json", "parquet": "parquet", "xlsx": "xlsx", "txt": "txt"}
         if normalized in aliases:
             return aliases[normalized]
 
@@ -171,6 +173,7 @@ class PlanningAgent(BaseAgent):
             "json": ("json", "接口返回"),
             "xlsx": ("excel", "xlsx", "表格"),
             "parquet": ("parquet", "列式存储", "大数据"),
+            "txt": ("txt", "纯文本", "文本文件"),
         }
         for output_format, keywords in keyword_map.items():
             if any(keyword in goal for keyword in keywords):
@@ -326,6 +329,7 @@ class PlanningAgent(BaseAgent):
         workflow_name: str,
         requested_output_format: str | None,
         output_format: str,
+        sanitizer_strategy: str | None,
         source_type: str | None,
         columns: list[str],
         sample_rows: list[dict[str, Any]],
@@ -349,7 +353,7 @@ class PlanningAgent(BaseAgent):
                     plan[key] = value
 
         plan["workflow_name"] = str(plan.get("workflow_name") or workflow_name).strip() or workflow_name
-        output_source = requested_output_format if requested_output_format is not None else plan.get("output_format")
+        output_source = plan.get("output_format") or requested_output_format
         plan["output_format"] = self._infer_output_format(output_source, user_goal=user_goal, file_type=source_type)
         plan["source_type"] = plan.get("source_type") or source_type
         plan["target_columns"] = self._normalize_list(plan.get("target_columns")) or columns
@@ -359,6 +363,7 @@ class PlanningAgent(BaseAgent):
         plan["execution_notes"] = self._normalize_list(plan.get("execution_notes"))
         plan["sample_observations"] = self._normalize_list(plan.get("sample_observations"))
         plan["rule_suggestions"] = self._normalize_rule_suggestions(plan.get("rule_suggestions"))
+        plan["sanitizer_strategy"] = sanitizer_strategy or plan.get("sanitizer_strategy") or "none"
         plan["risk_level"] = str(plan.get("risk_level") or "medium")
         plan["enable_semantic_repair"] = bool(plan.get("enable_semantic_repair"))
         plan["requires_confirmation"] = bool(plan.get("requires_confirmation", True))

@@ -46,7 +46,6 @@ export function RulesPage() {
   const rulesQuery = useQuery({
     queryKey: ["rules"],
     queryFn: listRules,
-    staleTime: 30_000,
     placeholderData: []
   });
 

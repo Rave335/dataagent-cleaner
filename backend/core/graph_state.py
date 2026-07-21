@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, TypedDict
 
 import pandas as pd
@@ -65,5 +66,50 @@ def append_history(state: CleaningGraphState, node: str, status: str, details: d
     )
 
 
+def mark_node_running(state: CleaningGraphState, node: str) -> None:
+    """Mark a node as 'running' before execution begins (for real-time progress)."""
+    append_history(state, node, "running", {})
+
+
 def append_error(state: CleaningGraphState, node: str, error: str) -> None:
     state.setdefault("errors", []).append({"node": node, "error": error})
+
+
+def node_progress_key(task_id: str) -> str:
+    return f"dataagent:task:{task_id}:nodes"
+
+
+async def write_node_progress(task_id: str, node_history: list[dict[str, Any]]) -> None:
+    """Persist current node states to Redis for real-time task list display."""
+    try:
+        from backend.api.dependencies import get_redis_client
+        redis_client = await get_redis_client()
+        nodes: dict[str, dict[str, Any]] = {}
+        for entry in node_history:
+            node_name = str(entry.get("node", ""))
+            if not node_name:
+                continue
+            hint = ""
+            duration = entry.get("details", {}).get("duration_ms")
+            if duration:
+                hint = f"{duration}ms"
+            nodes[node_name] = {
+                "status": str(entry.get("status", "unknown")),
+                "hint": hint,
+            }
+        redis_client.set(node_progress_key(task_id), json.dumps(nodes, ensure_ascii=False), ex=3600)
+    except Exception:
+        pass
+
+
+async def read_node_progress(task_id: str) -> dict[str, dict[str, Any]] | None:
+    """Read current node states from Redis."""
+    try:
+        from backend.api.dependencies import get_redis_client
+        redis_client = await get_redis_client()
+        raw = redis_client.get(node_progress_key(task_id))
+        if raw:
+            return json.loads(raw)
+    except Exception:
+        pass
+    return None

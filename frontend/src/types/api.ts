@@ -157,8 +157,10 @@ export interface CleaningTaskSummary {
   workflow_name: string;
   status: string;
   total_rows?: number | null;
+  cleaned_rows?: number | null;
   quality_score?: number | null;
   created_at: string;
+  node_states?: Record<string, { status: string; hint?: string }> | null;
 }
 
 export interface CleaningTaskRead extends CleaningTaskSummary {
@@ -193,6 +195,7 @@ export interface RuleSuggestion {
 export interface CleaningPlan {
   workflow_name: string;
   output_format: string;
+  sanitizer_strategy?: string | null;
   source_type?: string | null;
   target_columns: string[];
   cleaning_goals: string[];

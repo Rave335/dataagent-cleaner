@@ -39,6 +39,8 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "rich>=13.0.0",
     "cryptography>=44.0.0",
+    "easyocr>=1.7",
+    "opencv-python-headless>=4.9.0",
     "pandas-stubs~=3.0.3",
     "celery-types>=0.26.0",
 ]

@@ -45,6 +45,26 @@ function RequireAuth() {
   return <Outlet />;
 }
 
+function RequireAdmin() {
+  const role = useAuthStore((state) => state.role);
+
+  if (role !== "admin") {
+    return <Navigate to="/403" replace />;
+  }
+
+  return <Outlet />;
+}
+
+function RequireNotOperator() {
+  const role = useAuthStore((state) => state.role);
+
+  if (role === "operator") {
+    return <Navigate to="/403" replace />;
+  }
+
+  return <Outlet />;
+}
+
 function RedirectIfAuthed() {
   const accessToken = useAuthStore((state) => state.accessToken);
 
@@ -91,9 +111,19 @@ export function AppRouter() {
             { path: "rule-market", element: withSuspense(<RuleMarketPage />) },
             { path: "knowledge-graph", element: withSuspense(<KnowledgeGraphPage />) },
             { path: "settings", element: withSuspense(<SettingsPage />) },
-            { path: "users", element: withSuspense(<UsersPage />) },
-            { path: "roles", element: withSuspense(<RolesPage />) },
-            { path: "audits", element: withSuspense(<AuditLogsPage />) },
+            {
+              element: <RequireAdmin />,
+              children: [
+                { path: "users", element: withSuspense(<UsersPage />) },
+                { path: "roles", element: withSuspense(<RolesPage />) },
+              ],
+            },
+            {
+              element: <RequireNotOperator />,
+              children: [
+                { path: "audits", element: withSuspense(<AuditLogsPage />) },
+              ],
+            },
             { path: "403", element: <UnauthorizedFallback /> },
             { path: "*", element: withSuspense(<NotFoundPage />) },
           ],

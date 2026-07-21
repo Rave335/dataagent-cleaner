@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import sys
+from pathlib import Path
+
+# On Windows, asyncio defaults to ProactorEventLoop which is incompatible
+# with SQLAlchemy's async engine (create_async_engine binds to the current
+# loop at import time). Set SelectorEventLoop policy BEFORE any other imports.
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from celery import Celery
+from dotenv import load_dotenv
+
+# Celery worker doesn't inherit .env from uvicorn — load it explicitly
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 from backend.common.logger import get_logger
 from backend.common.settings import get_settings
@@ -27,7 +40,8 @@ app.conf.update(
     task_track_started=True,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
-    worker_prefetch_multiplier=4,
+    worker_pool="solo" if os.name == "nt" else "prefork",
+    worker_prefetch_multiplier=1,
     result_expires=3600,
     task_default_retry_delay=30,
     task_routes={

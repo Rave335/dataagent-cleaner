@@ -4,9 +4,12 @@ entry_point: profiler
 
 engine_policy:
   small_data: pandas
-  large_data: spark
-  spark_threshold_rows: 1000000
-  spark_threshold_file_mb: 100
+  large_data: pandas
+  chunk_enabled: true
+  chunk_threshold_rows: 50000
+  chunk_size_rows: 50000
+  dedup_on_merge: true
+  dedup_on_merge_subset: []
 
 topology:
   - node: profiler

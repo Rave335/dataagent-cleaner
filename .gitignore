@@ -58,3 +58,10 @@ metastore_db/
 # ========== OS ==========
 .DS_Store
 Thumbs.db
+
+# ========== Debug & Temp ==========
+preview_response*.json
+test_preview.csv
+token.txt
+token_response.json
+docs/

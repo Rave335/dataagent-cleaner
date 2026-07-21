@@ -45,11 +45,22 @@ export function ConsoleLayout() {
     return current ? [current.key] : [];
   }, [location.pathname]);
 
-  const menuItems = NAVIGATION_ITEMS.map((item) => ({
-    key: item.key,
-    icon: item.icon,
-    label: <Link to={item.path}>{item.label}</Link>,
-  }));
+  const menuItems = useMemo(() => {
+    const adminOnlyKeys = new Set(["users", "roles"]);
+    const visibleItems =
+      role === "admin"
+        ? NAVIGATION_ITEMS
+        : NAVIGATION_ITEMS.filter((item) => {
+            if (adminOnlyKeys.has(item.key)) return false;
+            if (role === "operator" && item.key === "audits") return false;
+            return true;
+          });
+    return visibleItems.map((item) => ({
+      key: item.key,
+      icon: item.icon,
+      label: <Link to={item.path}>{item.label}</Link>,
+    }));
+  }, [role]);
 
   const closePasswordModal = () => {
     if (passwordSubmitting) {

@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Iterator
 
 import pandas as pd
 
 from backend.common.logger import get_logger
+from backend.data_engine.text_serializer import TextSerializer
 
 logger = get_logger("pandas_processor")
 DEFAULT_CHUNK_SIZE = 50_000
+
+
+def _write_text_file(path: Path, content: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    logger.info("Written text output to %s (%d chars)", path, len(content))
+    return path
 
 
 class PandasProcessor:
@@ -36,6 +45,9 @@ class PandasProcessor:
         if reader is None:
             raise ValueError(f"Unsupported file type: {ext}")
 
+        if ext in {"csv", "tsv", "json", "txt"} and "encoding" not in kwargs:
+            kwargs["encoding"] = "utf-8"
+
         logger.info("Reading file %s as %s", path, ext)
         df = reader(str(path), **kwargs)
         logger.info("Loaded %s rows and %s columns", len(df), len(df.columns))
@@ -44,10 +56,33 @@ class PandasProcessor:
     def read_chunks(self, file_path: str | Path, file_type: str | None = None, **kwargs: Any) -> Iterator[pd.DataFrame]:
         path = Path(file_path)
         ext = file_type or path.suffix.lower().lstrip(".")
+        chunk_size = kwargs.pop("chunk_size", self.chunk_size)
 
         if ext in {"csv", "tsv"}:
             sep = "\t" if ext == "tsv" else ","
-            yield from pd.read_csv(str(path), sep=sep, chunksize=self.chunk_size, **kwargs)
+            yield from pd.read_csv(str(path), sep=sep, chunksize=chunk_size, **kwargs)
+            return
+
+        if ext == "parquet":
+            import pyarrow.parquet as pq
+            pf = pq.ParquetFile(str(path))
+            for batch in pf.iter_batches(batch_size=chunk_size):
+                yield batch.to_pandas()
+            return
+
+        if ext in {"json", "jsonl"}:
+            with open(path, "r", encoding=kwargs.get("encoding", "utf-8")) as f:
+                buffer: list[dict[str, Any]] = []
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    buffer.append(json.loads(line))
+                    if len(buffer) >= chunk_size:
+                        yield pd.DataFrame(buffer)
+                        buffer = []
+                if buffer:
+                    yield pd.DataFrame(buffer)
             return
 
         df = self.read_file(path, ext, **kwargs)
@@ -127,7 +162,7 @@ class PandasProcessor:
                 "dtype": str(df[col].dtype),
                 "null_count": int(df[col].isnull().sum()),
                 "null_ratio": round(df[col].isnull().mean(), 4),
-                "unique_count": int(df[col].nunique()),
+                "unique_count": int(df[col].astype(str).nunique(dropna=False)),
             }
             if pd.api.types.is_numeric_dtype(df[col]) and not df[col].isnull().all():
                 col_info["mean"] = float(df[col].mean())
@@ -143,6 +178,12 @@ class PandasProcessor:
         path.parent.mkdir(parents=True, exist_ok=True)
         ext = file_type or path.suffix.lower().lstrip(".")
 
+        # Default to utf-8-sig for CSV/TXT so Excel displays Chinese correctly on Windows
+        if ext in {"csv", "txt"} and "encoding" not in kwargs:
+            kwargs["encoding"] = "utf-8-sig"
+        elif ext == "json" and "encoding" not in kwargs:
+            kwargs["encoding"] = "utf-8"
+
         writers = {
             "csv": lambda: df.to_csv(str(path), index=False, **kwargs),
             "parquet": lambda: df.to_parquet(str(path), index=False, **kwargs),
@@ -150,6 +191,27 @@ class PandasProcessor:
             "xlsx": lambda: df.to_excel(str(path), index=False, **kwargs),
             "xls": lambda: df.to_excel(str(path), index=False, **kwargs),
             "json": lambda: df.to_json(str(path), orient="records", force_ascii=False, **kwargs),
+            "txt": lambda: _write_text_file(
+                path,
+                TextSerializer.to_records_text(
+                    df,
+                    dataset_id=kwargs.pop("dataset_id", None),
+                    task_id=kwargs.pop("task_id", None),
+                    quality_report=kwargs.pop("quality_report", None),
+                    column_metadata=kwargs.pop("column_metadata", None),
+                ),
+            ),
+            "md": lambda: _write_text_file(
+                path,
+                TextSerializer.to_markdown(
+                    df,
+                    dataset_id=kwargs.pop("dataset_id", None),
+                    task_id=kwargs.pop("task_id", None),
+                    quality_report=kwargs.pop("quality_report", None),
+                    column_metadata=kwargs.pop("column_metadata", None),
+                    max_rows=kwargs.pop("max_kb_rows", None),
+                ),
+            ),
         }
 
         writer = writers.get(ext)

@@ -61,14 +61,12 @@ export function RolesPage() {
   const rolesQuery = useQuery({
     queryKey: ["admin", "roles"],
     queryFn: listRoles,
-    staleTime: 30_000,
     placeholderData: [],
   });
 
   const permissionsQuery = useQuery({
     queryKey: ["admin", "permissions"],
     queryFn: listPermissions,
-    staleTime: 30_000,
     placeholderData: { items: [] },
   });
 
@@ -76,7 +74,6 @@ export function RolesPage() {
     queryKey: ["admin", "roles", selectedRole, "permissions"],
     queryFn: () => getRolePermissions(selectedRole as string),
     enabled: Boolean(selectedRole),
-    staleTime: 30_000,
   });
 
   const saveMutation = useMutation({

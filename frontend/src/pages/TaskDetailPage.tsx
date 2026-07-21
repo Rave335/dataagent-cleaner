@@ -1,5 +1,5 @@
 import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
-import { Alert, Button, Card, Col, Descriptions, Form, Input, Row, Space, Table, Tag, Timeline, Typography, message } from "antd";
+import { Alert, Button, Card, Col, Descriptions, Form, Input, Progress, Row, Space, Table, Tag, Timeline, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
@@ -39,35 +39,29 @@ export function TaskDetailPage() {
     queryKey: ["monitor", "task", taskId],
     queryFn: () => getTaskMonitor(String(taskId)),
     enabled: Boolean(taskId),
-    staleTime: 15_000,
-    refetchInterval: 10_000
+    refetchInterval: 10_000,
   });
   const qualityQuery = useQuery({
     queryKey: ["monitor", "quality", taskId],
     queryFn: () => getTaskQuality(String(taskId)),
     enabled: Boolean(taskId),
-    staleTime: 15_000,
-    refetchInterval: 10_000
+    refetchInterval: 10_000,
   });
   const logsQuery = useQuery({
     queryKey: ["monitor", "logs", taskId],
     queryFn: () => getTaskLogs(String(taskId)),
     enabled: Boolean(taskId),
-    staleTime: 15_000,
-    refetchInterval: 10_000
+    refetchInterval: 10_000,
   });
   const eventsQuery = useQuery({
     queryKey: ["monitor", "events", taskId],
     queryFn: () => getTaskEvents(String(taskId)),
     enabled: Boolean(taskId),
-    staleTime: 15_000,
-    refetchInterval: 10_000
+    refetchInterval: 10_000,
   });
   const dataSourcesQuery = useQuery({
     queryKey: ["data-sources"],
     queryFn: listDataSources,
-    staleTime: 15_000,
-    refetchInterval: 10_000,
   });
 
   const rollbackMutation = useMutation({
@@ -198,6 +192,19 @@ export function TaskDetailPage() {
               </Descriptions.Item>
             </Descriptions>
           </Card>
+          {topology?.mode === "chunked" ? (
+            <Card bordered={false} title="分块处理进度" style={{ marginTop: 16 }}>
+              <Progress
+                percent={Math.round(
+                  ((topology.chunks_completed as number) / (topology.chunk_count as number)) * 100,
+                )}
+                format={() =>
+                  `${topology.chunks_completed}/${topology.chunk_count}`
+                }
+                status={task?.status === "success" ? "success" : "active"}
+              />
+            </Card>
+          ) : null}
           <WorkflowGraph title="工作流节点执行态" states={workflowStates} />
         </Col>
         <Col xs={24} xl={8}>

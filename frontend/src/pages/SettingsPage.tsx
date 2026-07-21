@@ -63,14 +63,13 @@ export function SettingsPage() {
   const healthQuery = useQuery({
     queryKey: ["health"],
     queryFn: getHealthCheck,
-    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
 
   const sessionsQuery = useQuery({
     queryKey: ["auth", "sessions", username],
     queryFn: listAuthSessions,
     enabled: Boolean(username),
-    staleTime: 10_000,
     select: (response) => response.items,
   });
 
@@ -118,7 +117,11 @@ export function SettingsPage() {
           </Card>
         </Col>
         <Col xs={24} xl={8}>
-          <SystemHealthPanel health={healthQuery.data} />
+          <SystemHealthPanel
+            health={healthQuery.data}
+            loading={healthQuery.isFetching}
+            onRefresh={() => healthQuery.refetch()}
+          />
         </Col>
         <Col xs={24} xl={8}>
           <Card bordered={false} title="前端能力说明">

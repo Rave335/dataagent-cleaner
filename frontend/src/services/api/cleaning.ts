@@ -13,25 +13,45 @@ import type {
 } from "@/types/api";
 
 export interface PlanCleaningPayload {
-  file?: File | null;
+  files?: File[] | null;
   userGoal: string;
   workflowName: string;
   outputFormat?: string;
+  sanitizerStrategy?: string;
   messages?: CleaningConversationMessage[];
 }
 
 export interface PreviewCleaningPayload {
-  file: File;
+  files: File[];
   workflowName: string;
   outputFormat: string;
+  sanitizerStrategy?: string;
   assistantPlan?: CleaningPlan | null;
 }
 
 export interface PreviewWithRulesPayload {
-  file: File;
+  files: File[];
   workflowName: string;
   outputFormat: string;
+  sanitizerStrategy?: string;
   confirmedRules: RuleSuggestion[];
+}
+
+export interface BatchUploadPayload {
+  files: File[];
+  workflowName: string;
+  outputFormat: string;
+}
+
+export interface BatchUploadResult {
+  total: number;
+  tasks: {
+    task_id: string;
+    celery_task_id?: string;
+    file_name: string;
+    status: string;
+    quality_report?: Record<string, unknown>;
+  }[];
 }
 
 export function listCleaningTasks(): Promise<CleaningTaskSummary[]> {
@@ -42,6 +62,10 @@ export function getCleaningTask(taskId: string): Promise<CleaningTaskRead> {
   return unwrapData(http.get(`/cleaning/${taskId}`));
 }
 
+export function deleteCleaningTask(taskId: string): Promise<{ task_id: string; deleted: boolean }> {
+  return unwrapData(http.delete(`/cleaning/${taskId}`));
+}
+
 export function planCleaning(payload: PlanCleaningPayload): Promise<CleaningPlanResponse> {
   const formData = new FormData();
   formData.append("user_goal", payload.userGoal);
@@ -49,28 +73,42 @@ export function planCleaning(payload: PlanCleaningPayload): Promise<CleaningPlan
   if (payload.outputFormat) {
     formData.append("output_format", payload.outputFormat);
   }
+  if (payload.sanitizerStrategy) {
+    formData.append("sanitizer_strategy", payload.sanitizerStrategy);
+  }
   if (payload.messages && payload.messages.length > 0) {
     formData.append("messages_json", JSON.stringify(payload.messages));
   }
-  if (payload.file) {
-    formData.append("file", payload.file);
+  if (payload.files && payload.files.length > 0) {
+    payload.files.forEach((f) => formData.append("files", f));
   }
-  return unwrapData(http.post("/cleaning/plan", formData));
+  return unwrapData(http.post("/cleaning/plan", formData, { timeout: 120_000 }));
 }
 
 export function previewCleaning(payload: PreviewCleaningPayload): Promise<UploadPreviewRead> {
   const formData = new FormData();
   formData.append("workflow_name", payload.workflowName);
   formData.append("output_format", payload.outputFormat);
+  if (payload.sanitizerStrategy) {
+    formData.append("sanitizer_strategy", payload.sanitizerStrategy);
+  }
   if (payload.assistantPlan) {
     formData.append("assistant_plan_json", JSON.stringify(payload.assistantPlan));
   }
-  formData.append("file", payload.file);
-  return unwrapData(http.post("/cleaning/preview", formData));
+  payload.files.forEach((f) => formData.append("files", f));
+  return unwrapData(http.post("/cleaning/preview", formData, { timeout: 120_000 }));
+}
+
+export function batchUpload(payload: BatchUploadPayload): Promise<BatchUploadResult> {
+  const formData = new FormData();
+  formData.append("workflow_name", payload.workflowName);
+  formData.append("output_format", payload.outputFormat);
+  payload.files.forEach((f) => formData.append("files", f));
+  return unwrapData(http.post("/cleaning/batch-upload", formData, { timeout: 300_000 }));
 }
 
 export function confirmPreview(previewId: string): Promise<PreviewConfirmResponse> {
-  return unwrapData(http.post(`/cleaning/confirm/${previewId}`));
+  return unwrapData(http.post(`/cleaning/confirm/${previewId}`, {}, { timeout: 120_000 }));
 }
 
 export function confirmRules(payload: ConfirmRulesPayload): Promise<ConfirmRulesResponse> {
@@ -100,7 +138,55 @@ export function previewWithRules(payload: PreviewWithRulesPayload): Promise<Uplo
   const formData = new FormData();
   formData.append("workflow_name", payload.workflowName);
   formData.append("output_format", payload.outputFormat);
+  if (payload.sanitizerStrategy) {
+    formData.append("sanitizer_strategy", payload.sanitizerStrategy);
+  }
   formData.append("confirmed_rules_json", JSON.stringify(payload.confirmedRules));
+  payload.files.forEach((f) => formData.append("files", f));
+  return unwrapData(http.post("/cleaning/preview-with-rules", formData, { timeout: 120_000 }));
+}
+
+export interface OCRPreviewResult {
+  file_name: string;
+  success: boolean;
+  text_lines: { line_index: number; text: string; confidence: number }[];
+  row_count: number;
+  column_count: number;
+}
+
+export interface OCRUploadPayload {
+  file: File;
+  workflowName: string;
+  outputFormat: string;
+  lang?: string;
+}
+
+export interface OCRUploadResult {
+  task_id: string;
+  workflow_name: string;
+  data_source_id: string;
+  status: string;
+  file_name: string;
+  ocr_row_count: number;
+}
+
+export function ocrPreview(file: File, lang?: string): Promise<OCRPreviewResult> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (lang) {
+    formData.append("lang", lang);
+  }
+  return unwrapData(http.post("/cleaning/ocr-preview", formData, { timeout: 120_000 }));
+}
+
+export function ocrUpload(payload: OCRUploadPayload): Promise<OCRUploadResult> {
+  const formData = new FormData();
   formData.append("file", payload.file);
-  return unwrapData(http.post("/cleaning/preview-with-rules", formData));
+  formData.append("workflow_name", payload.workflowName);
+  formData.append("output_format", payload.outputFormat);
+  console.log("[ocrUpload] output_format =", payload.outputFormat);
+  if (payload.lang) {
+    formData.append("lang", payload.lang);
+  }
+  return unwrapData(http.post("/cleaning/ocr-upload", formData, { timeout: 120_000 }));
 }

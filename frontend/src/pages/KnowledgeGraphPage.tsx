@@ -18,28 +18,24 @@ export function KnowledgeGraphPage() {
   const searchQuery = useQuery({
     queryKey: ["knowledge", "search", searchKeyword],
     queryFn: () => searchKnowledge(searchKeyword || "数据清洗"),
-    enabled: Boolean(searchKeyword.trim()),
-    staleTime: 30_000
+    enabled: Boolean(searchKeyword.trim())
   });
 
   const fieldsQuery = useQuery({
     queryKey: ["knowledge", "graph-fields"],
     queryFn: () => listGraphFields(),
-    staleTime: 30_000,
     placeholderData: []
   });
 
   const rulesQuery = useQuery({
     queryKey: ["knowledge", "graph-rules"],
     queryFn: () => listGraphRules(),
-    staleTime: 30_000,
     placeholderData: []
   });
 
   const casesQuery = useQuery({
     queryKey: ["knowledge", "graph-cases"],
     queryFn: () => listGraphCases(),
-    staleTime: 30_000,
     placeholderData: []
   });
 
