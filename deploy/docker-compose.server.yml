@@ -1,0 +1,251 @@
+# DataAgent-Cleaner server deployment
+# Optimized for 1.9GB + 2GB swap Tencent Cloud server
+# Build: docker compose -f deploy/docker-compose.server.yml up -d --build
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    container_name: dataagent-api
+    restart: unless-stopped
+    mem_limit: 256m
+    memswap_limit: 512m
+    env_file:
+      - ../.env.server
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dataclean}:${POSTGRES_PASSWORD:-dataclean123}@postgres:5432/${POSTGRES_DB:-dataclean}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      NEO4J_URI: bolt://neo4j:7687
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
+      MINIO_ENDPOINT: minio:9000
+      CLEANING_INPUT_DIR: /app/runtime/inputs
+      CLEANING_OUTPUT_DIR: /app/runtime/outputs
+      CLEANING_PREVIEW_DIR: /app/runtime/previews
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - runtime_data:/app/runtime
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health/ready >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - dataagent-net
+
+  nginx:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.nginx
+    container_name: dataagent-nginx
+    restart: unless-stopped
+    mem_limit: 32m
+    ports:
+      - "80:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - dataagent-net
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    container_name: dataagent-worker
+    restart: unless-stopped
+    mem_limit: 384m
+    memswap_limit: 768m
+    env_file:
+      - ../.env.server
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dataclean}:${POSTGRES_PASSWORD:-dataclean123}@postgres:5432/${POSTGRES_DB:-dataclean}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      NEO4J_URI: bolt://neo4j:7687
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
+      MINIO_ENDPOINT: minio:9000
+      CLEANING_INPUT_DIR: /app/runtime/inputs
+      CLEANING_OUTPUT_DIR: /app/runtime/outputs
+      CLEANING_PREVIEW_DIR: /app/runtime/previews
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - runtime_data:/app/runtime
+    networks:
+      - dataagent-net
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: dataagent-postgres
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 256m
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dataclean}
+      POSTGRES_USER: ${POSTGRES_USER:-dataclean}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dataclean123}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    command: >
+      postgres
+      -c shared_buffers=32MB
+      -c effective_cache_size=64MB
+      -c work_mem=1MB
+      -c maintenance_work_mem=16MB
+      -c max_connections=20
+      -c max_wal_size=256MB
+      -c min_wal_size=64MB
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dataclean} -d ${POSTGRES_DB:-dataclean}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - dataagent-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: dataagent-redis
+    restart: unless-stopped
+    mem_limit: 64m
+    memswap_limit: 128m
+    ports:
+      - "6379:6379"
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 32mb
+      --maxmemory-policy allkeys-lru
+      --save ""
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - dataagent-net
+
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: dataagent-chroma
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 256m
+    ports:
+      - "8001:8000"
+    environment:
+      ANONYMIZED_TELEMETRY: "FALSE"
+      CHROMA_SERVER_AUTH_CREDENTIALS: ${CHROMA_AUTH_TOKEN:-chroma123}
+      CHROMA_SERVER_AUTH_CREDENTIALS_PROVIDER: chromadb.auth.token.TokenConfigServerAuthProvider
+      CHROMA_SERVER_AUTH_PROVIDER: chromadb.auth.token.TokenAuthServerProvider
+    volumes:
+      - chroma_data:/chroma/chroma
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/8000' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - dataagent-net
+
+  minio:
+    image: minio/minio:latest
+    container_name: dataagent-minio
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 256m
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - dataagent-net
+
+  neo4j:
+    image: neo4j:5-community
+    container_name: dataagent-neo4j
+    restart: unless-stopped
+    mem_limit: 256m
+    memswap_limit: 640m
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-neo4j123}
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_server_memory_heap_initial__size: 128m
+      NEO4J_server_memory_heap_max__size: 192m
+      NEO4J_server_memory_pagecache_size: 64m
+      NEO4J_dbms_security_procedures_unrestricted: apoc.*
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+      - neo4j_import:/var/lib/neo4j/import
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 90s
+    networks:
+      - dataagent-net
+
+volumes:
+  postgres_data:
+  redis_data:
+  neo4j_data:
+  neo4j_logs:
+  neo4j_import:
+  chroma_data:
+  minio_data:
+  runtime_data:
+
+networks:
+  dataagent-net:
+    driver: bridge
+    name: dataagent-network
