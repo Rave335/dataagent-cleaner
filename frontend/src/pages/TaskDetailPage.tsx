@@ -1,5 +1,5 @@
 import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
-import { Alert, Button, Card, Col, Descriptions, Form, Input, Progress, Row, Space, Table, Tag, Timeline, Typography, message } from "antd";
+import { Alert, Button, Card, Col, Descriptions, Form, Input, Progress, Row, Table, Tag, Timeline, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
@@ -13,7 +13,7 @@ import { WorkflowGraph, type WorkflowNodeState } from "@/components/workflow/Wor
 import { downloadCleaningOutput } from "@/services/api/cleaning";
 import { listDataSources } from "@/services/api/dataSources";
 import { getTaskEvents, getTaskLogs, getTaskMonitor, getTaskQuality, rollbackTable } from "@/services/api/monitor";
-import type { ExecutionLogRead, RollbackRequest } from "@/types/api";
+import type { CleaningTaskRead, ExecutionLogRead, RollbackRequest } from "@/types/api";
 import { getErrorMessage } from "@/utils/errors";
 import { formatDateTime, formatNumber, formatPercent } from "@/utils/format";
 
@@ -27,13 +27,78 @@ const logColumns: ColumnsType<ExecutionLogRead> = [
     dataIndex: "error_message",
     key: "error_message",
     ellipsis: true,
-    render: (value?: string | null) => value || "--"
-  }
+    render: (value?: string | null) => value || "--",
+  },
 ];
+
+type WorkflowHistoryEntry = {
+  node?: unknown;
+  status?: unknown;
+  details?: Record<string, unknown> | null;
+};
+
+function normalizeWorkflowStatus(status?: string | null): string | undefined {
+  const normalized = (status || "").trim().toLowerCase();
+  if (!normalized) {
+    return undefined;
+  }
+  if (normalized === "error") {
+    return "failed";
+  }
+  if (normalized === "completed") {
+    return "success";
+  }
+  return normalized;
+}
+
+function buildWorkflowStates(task: CleaningTaskRead | undefined, logs: ExecutionLogRead[]): Record<string, WorkflowNodeState> {
+  const workflowStates: Record<string, WorkflowNodeState> = {};
+  const topology = task?.agent_topology as Record<string, unknown> | undefined;
+  const nodeHistory = Array.isArray(topology?.node_history) ? (topology.node_history as WorkflowHistoryEntry[]) : [];
+
+  for (const entry of nodeHistory) {
+    const key = String(entry.node || "").trim();
+    if (!key) {
+      continue;
+    }
+    const details = entry.details || {};
+    workflowStates[key] = {
+      status: normalizeWorkflowStatus(String(entry.status || "")),
+      durationMs: typeof details.duration_ms === "number" ? details.duration_ms : null,
+      hint: details.skipped ? "已跳过" : undefined,
+    };
+  }
+
+  for (const item of logs) {
+    const key = String(item.node_name || item.agent_name || "").trim();
+    if (!key) {
+      continue;
+    }
+    workflowStates[key] = {
+      ...workflowStates[key],
+      status: item.error_message ? "failed" : "success",
+      durationMs: item.duration_ms,
+      hint: `${item.agent_name} · ${formatDateTime(item.created_at)}`,
+    };
+  }
+
+  for (const [key, value] of Object.entries(task?.node_states || {})) {
+    const current = workflowStates[key];
+    workflowStates[key] = {
+      ...current,
+      status: normalizeWorkflowStatus(value.status) || current?.status,
+      durationMs: value.duration_ms ?? current?.durationMs ?? null,
+      hint: value.hint || current?.hint,
+    };
+  }
+
+  return workflowStates;
+}
 
 export function TaskDetailPage() {
   const { taskId } = useParams<{ taskId: string }>();
   const [rollbackForm] = Form.useForm<RollbackRequest>();
+  const [downloading, setDownloading] = useState(false);
 
   const monitorQuery = useQuery({
     queryKey: ["monitor", "task", taskId],
@@ -67,45 +132,33 @@ export function TaskDetailPage() {
   const rollbackMutation = useMutation({
     mutationFn: (payload: RollbackRequest) => rollbackTable(payload),
     onSuccess: () => {
-      message.success("回滚请求已执行");
+      message.success("回滚请求已提交");
       rollbackForm.resetFields();
     },
     onError: (error) => {
       message.error(getErrorMessage(error));
-    }
+    },
   });
 
   const task = monitorQuery.data?.task;
-  const topology = (task as Record<string, unknown> | null)?.agent_topology as Record<string, unknown> | undefined;
-  const outputPath = (topology?.output_path as string) || null;
-  const outputDataSourceId = (topology?.output_data_source_id as string) || null;
+  const topology = (task?.agent_topology || {}) as Record<string, unknown>;
+  const outputPath = typeof topology.output_path === "string" ? topology.output_path : null;
+  const outputDataSourceId = typeof topology.output_data_source_id === "string" ? topology.output_data_source_id : null;
   const latestReport = qualityQuery.data?.quality_reports?.[0] || null;
   const logs = logsQuery.data?.logs || [];
   const events = eventsQuery.data?.events || [];
   const dataSources = dataSourcesQuery.data || [];
-  const outputDataSource = outputDataSourceId
-    ? dataSources.find((ds) => ds.id === outputDataSourceId) || null
-    : null;
+  const outputDataSource = outputDataSourceId ? dataSources.find((ds) => ds.id === outputDataSourceId) || null : null;
+  const workflowStates = useMemo<Record<string, WorkflowNodeState>>(() => buildWorkflowStates(task, logs), [logs, task]);
 
-  const workflowStates = useMemo<Record<string, WorkflowNodeState>>(() => {
-    return logs.reduce<Record<string, WorkflowNodeState>>((acc, item) => {
-      const key = String(item.node_name || item.agent_name || "").trim();
-      if (!key) {
-        return acc;
-      }
-      acc[key] = {
-        status: item.error_message ? "failed" : "success",
-        durationMs: item.duration_ms,
-        hint: `${item.agent_name} · ${formatDateTime(item.created_at)}`
-      };
-      return acc;
-    }, {});
-  }, [logs]);
-
-  const [downloading, setDownloading] = useState(false);
+  const chunkCount = Number(topology.chunk_count || 0);
+  const chunksCompleted = Number(topology.chunks_completed || 0);
+  const chunkPercent = chunkCount > 0 ? Math.round((chunksCompleted / chunkCount) * 100) : 0;
 
   const handleDownload = useCallback(async () => {
-    if (!taskId) return;
+    if (!taskId) {
+      return;
+    }
     setDownloading(true);
     try {
       const { blob, filename } = await downloadCleaningOutput(taskId);
@@ -137,7 +190,7 @@ export function TaskDetailPage() {
     <div className="page-shell">
       <PageIntro
         title="任务详情"
-        subtitle="展示任务状态、节点执行日志、质量报告与回滚入口。"
+        subtitle="展示任务状态、工作流执行进度、质量报告和回滚入口。"
         extra={
           <Button
             icon={<ReloadOutlined />}
@@ -158,7 +211,9 @@ export function TaskDetailPage() {
           <Card bordered={false} title="任务概览">
             <Descriptions column={2} size="small">
               <Descriptions.Item label="任务 ID">{task?.id || taskId}</Descriptions.Item>
-              <Descriptions.Item label="状态">{<TaskStatusTag status={task?.status} />}</Descriptions.Item>
+              <Descriptions.Item label="状态">
+                <TaskStatusTag status={task?.status} />
+              </Descriptions.Item>
               <Descriptions.Item label="工作流">{task?.workflow_name || "--"}</Descriptions.Item>
               <Descriptions.Item label="数据源">{task?.data_source_id || "--"}</Descriptions.Item>
               <Descriptions.Item label="总行数">{formatNumber(task?.total_rows)}</Descriptions.Item>
@@ -178,35 +233,38 @@ export function TaskDetailPage() {
                     下载 {outputPath.split(/[\\/]/).pop()}
                   </Button>
                 ) : task?.status === "success" ? (
-                  <Typography.Text type="secondary">等待索引...</Typography.Text>
+                  <Typography.Text type="secondary">等待索引同步...</Typography.Text>
                 ) : (
                   "--"
                 )}
               </Descriptions.Item>
               <Descriptions.Item label="输出数据源">
                 {outputDataSource ? (
-                  <Link to="/data-sources"><Tag color="green">cleaned:{taskId?.slice(0, 8)}</Tag></Link>
+                  <Link to="/data-sources">
+                    <Tag color="green">cleaned:{taskId.slice(0, 8)}</Tag>
+                  </Link>
                 ) : task?.status === "success" ? (
                   <Typography.Text type="secondary">等待同步...</Typography.Text>
-                ) : "--"}
+                ) : (
+                  "--"
+                )}
               </Descriptions.Item>
             </Descriptions>
           </Card>
-          {topology?.mode === "chunked" ? (
+
+          {topology.mode === "chunked" ? (
             <Card bordered={false} title="分块处理进度" style={{ marginTop: 16 }}>
               <Progress
-                percent={Math.round(
-                  ((topology.chunks_completed as number) / (topology.chunk_count as number)) * 100,
-                )}
-                format={() =>
-                  `${topology.chunks_completed}/${topology.chunk_count}`
-                }
+                percent={chunkPercent}
+                format={() => `${chunksCompleted}/${chunkCount}`}
                 status={task?.status === "success" ? "success" : "active"}
               />
             </Card>
           ) : null}
+
           <WorkflowGraph title="工作流节点执行态" states={workflowStates} />
         </Col>
+
         <Col xs={24} xl={8}>
           <QualityRadarChart report={latestReport} />
           <Card bordered={false} title="最新质量明细" style={{ marginTop: 16 }}>
@@ -243,11 +301,11 @@ export function TaskDetailPage() {
               <Timeline
                 items={events.map((event, index) => ({
                   key: `${index}`,
-                  children: <Typography.Text>{event}</Typography.Text>
+                  children: <Typography.Text>{event}</Typography.Text>,
                 }))}
               />
             ) : (
-              <Typography.Text type="secondary">Redis 事件流暂为空。</Typography.Text>
+              <Typography.Text type="secondary">Redis 事件流当前为空。</Typography.Text>
             )}
           </Card>
         </Col>

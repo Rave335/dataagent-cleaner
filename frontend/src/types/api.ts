@@ -152,6 +152,12 @@ export interface DataSourceCreatePayload {
   description?: string;
 }
 
+export interface WorkflowNodeProgress {
+  status: string;
+  hint?: string;
+  duration_ms?: number | null;
+}
+
 export interface CleaningTaskSummary {
   id: string;
   workflow_name: string;
@@ -160,7 +166,7 @@ export interface CleaningTaskSummary {
   cleaned_rows?: number | null;
   quality_score?: number | null;
   created_at: string;
-  node_states?: Record<string, { status: string; hint?: string }> | null;
+  node_states?: Record<string, WorkflowNodeProgress> | null;
 }
 
 export interface CleaningTaskRead extends CleaningTaskSummary {

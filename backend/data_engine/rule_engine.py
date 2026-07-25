@@ -182,11 +182,31 @@ class RuleEngine:
         subset = params.get("subset")
         keep = params.get("keep", "first")
         method = params.get("method", "exact")
+        missing_columns: list[str] = []
+
+        if isinstance(subset, str):
+            subset = [subset]
+        if isinstance(subset, list):
+            missing_columns = [col for col in subset if col not in df.columns]
+            subset = [col for col in subset if col in df.columns]
+            if not subset:
+                return df, 0, {
+                    "subset": [],
+                    "keep": keep,
+                    "method": method,
+                    "missing_columns": missing_columns,
+                    "skipped": True,
+                }
 
         if method == "exact" or not subset:
             before = len(df)
             df = df.drop_duplicates(subset=subset, keep=keep).reset_index(drop=True)
-            return df, before - len(df), {"subset": subset, "keep": keep, "method": "exact"}
+            return df, before - len(df), {
+                "subset": subset,
+                "keep": keep,
+                "method": "exact",
+                "missing_columns": missing_columns,
+            }
 
         threshold = float(params.get("threshold", 0.9))
         from difflib import SequenceMatcher
@@ -223,6 +243,7 @@ class RuleEngine:
             "keep": keep,
             "method": "fuzzy",
             "threshold": threshold,
+            "missing_columns": missing_columns,
         }
 
     def _fill_null(self, df: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, int, dict[str, Any]]:
@@ -254,6 +275,8 @@ class RuleEngine:
         column = params["column"]
         pattern = params["pattern"]
         invalid_column = params.get("invalid_column", f"{column}_invalid")
+        if column not in df.columns:
+            return df, 0, {"column": column, "invalid_column": invalid_column, "skipped": True}
         regex = re.compile(pattern)
         valid = df[column].fillna("").astype(str).map(lambda value: bool(regex.fullmatch(value)))
         df[invalid_column] = ~valid
@@ -262,6 +285,8 @@ class RuleEngine:
     def _normalize_phone(self, df: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, int, dict[str, Any]]:
         column = params["column"]
         country_code = str(params.get("country_code", "+86"))
+        if column not in df.columns:
+            return df, 0, {"column": column, "country_code": country_code, "skipped": True}
         before = df[column].copy()
 
         def normalize(value: Any) -> str | None:

@@ -65,3 +65,4 @@ test_preview.csv
 token.txt
 token_response.json
 docs/
+.pytest_tmp/

@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 
 from fastapi import APIRouter, Depends, Response
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -62,11 +63,10 @@ def _probe_minio() -> bool:
         return 200 <= response.status < 300
 
 
-@router.get("/health", response_model=ApiResponse)
-async def health_check(
+async def _build_health_result(
     db: AsyncSession = Depends(get_db_session),
     redis_client: Redis = Depends(get_redis_client),
-) -> ApiResponse:
+) -> HealthCheck:
     REQUEST_COUNTER.inc()
     HEALTHCHECK_COUNTER.inc()
     with HEALTHCHECK_DURATION.time():
@@ -109,7 +109,32 @@ async def health_check(
         if result.minio == "error":
             result.status = "degraded"
 
-        return ApiResponse(data=result)
+        return result
+
+
+@router.get("/health", response_model=ApiResponse)
+async def health_check(
+    db: AsyncSession = Depends(get_db_session),
+    redis_client: Redis = Depends(get_redis_client),
+) -> ApiResponse:
+    result = await _build_health_result(db=db, redis_client=redis_client)
+    return ApiResponse(data=result)
+
+
+@router.get("/health/live", response_model=ApiResponse)
+async def health_live() -> ApiResponse:
+    return ApiResponse(data={"status": "ok"})
+
+
+@router.get("/health/ready", response_model=ApiResponse)
+async def health_ready(
+    db: AsyncSession = Depends(get_db_session),
+    redis_client: Redis = Depends(get_redis_client),
+) -> JSONResponse:
+    result = await _build_health_result(db=db, redis_client=redis_client)
+    payload = ApiResponse(data=result).model_dump()
+    status_code = 200 if result.status == "ok" else 503
+    return JSONResponse(status_code=status_code, content=payload)
 
 
 @router.get("/metrics")

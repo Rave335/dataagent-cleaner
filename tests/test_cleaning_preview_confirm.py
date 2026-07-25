@@ -36,6 +36,8 @@ def cleaning_runtime_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("CLEANING_INPUT_DIR", str(input_dir))
     monkeypatch.setenv("CLEANING_PREVIEW_DIR", str(preview_dir))
     monkeypatch.setenv("CLEANING_OUTPUT_DIR", str(output_dir))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("ENABLE_REMOTE_RAG", "false")
 
 
 def test_preview_get_preview_and_confirm_flow(cleaning_runtime_dirs: None) -> None:
@@ -108,7 +110,8 @@ def test_cleaning_plan_endpoint_returns_assistant_plan(cleaning_runtime_dirs: No
 
 def test_planning_agent_uses_llm_interface(monkeypatch: pytest.MonkeyPatch, cleaning_runtime_dirs: None) -> None:
     async def fake_call_llm(self, prompt: str) -> str:
-        assert "User goal:" in prompt
+        assert "用户目标：" in prompt
+        assert "整理邮件字段并导出 CSV" in prompt
         return json.dumps(
             {
                 "assistant_message": "已生成方案，请确认。",

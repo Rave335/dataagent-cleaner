@@ -153,6 +153,13 @@ async def _read_multiple_files(files: list[UploadFile]) -> tuple[pd.DataFrame, s
     return merged, display_name, detected_type
 
 
+def _resolve_uploaded_files(files: list[UploadFile] | None, file: UploadFile | None) -> list[UploadFile]:
+    resolved = list(files or [])
+    if file is not None:
+        resolved.append(file)
+    return resolved
+
+
 def _source_type_for_file_type(file_type: str) -> str:
     normalized = file_type.lower()
     if normalized == "csv":
@@ -274,10 +281,12 @@ async def plan_cleaning(
     sanitizer_strategy: str | None = Form(default=None),
     messages_json: str | None = Form(default=None),
     files: list[UploadFile] = File(default=[]),
+    file: UploadFile | None = File(default=None),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
     messages = _parse_messages_json(messages_json)
+    resolved_files = _resolve_uploaded_files(files, file)
 
     file_name: str | None = None
     file_type: str | None = None
@@ -285,18 +294,18 @@ async def plan_cleaning(
     sample_rows: list[dict[str, Any]] = []
     row_count: int | None = None
 
-    if files:
+    if resolved_files:
         # If there's a single image file, handle OCR
-        if len(files) == 1 and _is_image_file(files[0].filename):
-            content = await files[0].read()
+        if len(resolved_files) == 1 and _is_image_file(resolved_files[0].filename):
+            content = await resolved_files[0].read()
             file_type = "image"
-            file_name = files[0].filename
+            file_name = resolved_files[0].filename
             ocr_agent = OCRAgent(lang=["ch_sim", "en"], gpu=False)
             ocr_ctx = AgentContext(task_id=f"ocr-plan:{uuid.uuid4()}")
             ocr_result = await ocr_agent.run(
                 payload={
                     "image_bytes": content,
-                    "file_suffix": Path(files[0].filename).suffix if files[0].filename else ".png",
+                    "file_suffix": Path(resolved_files[0].filename).suffix if resolved_files[0].filename else ".png",
                 },
                 context=ocr_ctx,
             )
@@ -310,7 +319,7 @@ async def plan_cleaning(
             if dataframe.empty:
                 raise HTTPException(status_code=400, detail="图片中未识别到文字内容，请确认图片包含清晰的表格或文本")
         else:
-            dataframe, file_name, file_type = await _read_multiple_files(files)
+            dataframe, file_name, file_type = await _read_multiple_files(resolved_files)
         columns = list(dataframe.columns)
         sample_rows = dataframe.head(20).to_dict(orient="records")
         row_count = int(len(dataframe))
@@ -401,17 +410,19 @@ async def submit_cleaning_task(
 @router.post("/upload", response_model=ApiResponse)
 async def upload_and_clean(
     files: list[UploadFile] = File(default=[]),
+    file: UploadFile | None = File(default=None),
     workflow_name: str = Form("default_clean_flow"),
     output_format: str = Form("parquet"),
     db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
-    if not files:
+    resolved_files = _resolve_uploaded_files(files, file)
+    if not resolved_files:
         raise HTTPException(status_code=400, detail="请至少上传一个文件")
 
     # Use the first file for single-file upload, or merge multiple
-    dataframe, file_name, file_type = await _read_multiple_files(files)
+    dataframe, file_name, file_type = await _read_multiple_files(resolved_files)
     input_path = _inputs_dir() / f"{uuid.uuid4()}_{file_name}"
     input_path.write_bytes(dataframe.to_csv(index=False).encode("utf-8"))
 
@@ -492,6 +503,7 @@ async def upload_and_clean(
 @router.post("/batch-upload", response_model=ApiResponse)
 async def batch_upload_and_clean(
     files: list[UploadFile] = File(default=[]),
+    file: UploadFile | None = File(default=None),
     workflow_name: str = Form("default_clean_flow"),
     output_format: str = Form("parquet"),
     db: AsyncSession = Depends(get_db_session),
@@ -499,11 +511,12 @@ async def batch_upload_and_clean(
 ) -> ApiResponse:
     """Upload multiple files — each file creates an independent cleaning task."""
     del user
-    if not files:
+    resolved_files = _resolve_uploaded_files(files, file)
+    if not resolved_files:
         raise HTTPException(status_code=400, detail="请至少上传一个文件")
 
     results: list[dict[str, Any]] = []
-    for f in files:
+    for f in resolved_files:
         content = await f.read()
         file_type = _detect_file_type(f.filename)
         input_path = _inputs_dir() / f"{uuid.uuid4()}_{f.filename or 'input.csv'}"
@@ -587,21 +600,23 @@ async def preview_cleaning(
     sanitizer_strategy: str | None = Form(default=None),
     assistant_plan_json: str | None = Form(default=None),
     files: list[UploadFile] = File(default=[]),
+    file: UploadFile | None = File(default=None),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
-    if not files:
+    resolved_files = _resolve_uploaded_files(files, file)
+    if not resolved_files:
         raise HTTPException(status_code=400, detail="请至少上传一个文件")
 
-    if len(files) == 1 and _is_image_file(files[0].filename):
-        content = await files[0].read()
+    if len(resolved_files) == 1 and _is_image_file(resolved_files[0].filename):
+        content = await resolved_files[0].read()
         file_type = "image"
         ocr_agent = OCRAgent(lang=["ch_sim", "en"], gpu=False)
         ocr_ctx = AgentContext(task_id=f"ocr-preview:{uuid.uuid4()}")
         ocr_result = await ocr_agent.run(
             payload={
                 "image_bytes": content,
-                "file_suffix": Path(files[0].filename).suffix if files[0].filename else ".png",
+                "file_suffix": Path(resolved_files[0].filename).suffix if resolved_files[0].filename else ".png",
             },
             context=ocr_ctx,
         )
@@ -614,10 +629,10 @@ async def preview_cleaning(
             raise HTTPException(status_code=500, detail=f"OCR 结果解析失败：{exc}") from exc
         if dataframe.empty:
             raise HTTPException(status_code=400, detail="图片中未识别到文字内容")
-        file_name = files[0].filename or "input.csv"
+        file_name = resolved_files[0].filename or "input.csv"
         input_content = content
     else:
-        dataframe, file_name, file_type = await _read_multiple_files(files)
+        dataframe, file_name, file_type = await _read_multiple_files(resolved_files)
         input_content = dataframe.to_csv(index=False).encode("utf-8")
 
     normalized_output_format = _normalize_output_format(output_format)
@@ -703,22 +718,24 @@ async def preview_with_confirmed_rules(
     output_format: str = Form("parquet"),
     confirmed_rules_json: str = Form(default="[]"),
     files: list[UploadFile] = File(default=[]),
+    file: UploadFile | None = File(default=None),
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     """Preview cleaning results using user-confirmed rules instead of default YAML rules."""
     del user
-    if not files:
+    resolved_files = _resolve_uploaded_files(files, file)
+    if not resolved_files:
         raise HTTPException(status_code=400, detail="请至少上传一个文件")
 
-    if len(files) == 1 and _is_image_file(files[0].filename):
-        content = await files[0].read()
+    if len(resolved_files) == 1 and _is_image_file(resolved_files[0].filename):
+        content = await resolved_files[0].read()
         file_type = "image"
         ocr_agent = OCRAgent(lang=["ch_sim", "en"], gpu=False)
         ocr_ctx = AgentContext(task_id=f"ocr-preview-rules:{uuid.uuid4()}")
         ocr_result = await ocr_agent.run(
             payload={
                 "image_bytes": content,
-                "file_suffix": Path(files[0].filename).suffix if files[0].filename else ".png",
+                "file_suffix": Path(resolved_files[0].filename).suffix if resolved_files[0].filename else ".png",
             },
             context=ocr_ctx,
         )
@@ -731,10 +748,10 @@ async def preview_with_confirmed_rules(
             raise HTTPException(status_code=500, detail=f"OCR 结果解析失败：{exc}") from exc
         if dataframe.empty:
             raise HTTPException(status_code=400, detail="图片中未识别到文字内容")
-        file_name = files[0].filename or "input.csv"
+        file_name = resolved_files[0].filename or "input.csv"
         input_content = content
     else:
-        dataframe, file_name, file_type = await _read_multiple_files(files)
+        dataframe, file_name, file_type = await _read_multiple_files(resolved_files)
         input_content = dataframe.to_csv(index=False).encode("utf-8")
 
     normalized_output_format = _normalize_output_format(output_format)
@@ -808,8 +825,6 @@ async def confirm_preview_and_clean(
     user: AuthenticatedUser = Depends(require_permission("cleaning:execute")),
 ) -> ApiResponse:
     del user
-    if is_db_temporarily_unavailable():
-        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     preview_payload = _load_preview_record(preview_id)
     input_path = Path(str(preview_payload.get("input_path") or ""))
     if not input_path.exists():
@@ -900,15 +915,18 @@ async def list_tasks(
         mark_db_unavailable(exc, "Cleaning task listing failed")
         raise HTTPException(status_code=503, detail="数据库暂时不可用") from exc
 
-    from backend.core.graph_state import read_node_progress
+    from backend.core.graph_state import derive_node_states, read_node_progress
 
     summaries: list[dict[str, Any]] = []
     for task in tasks:
         summary = CleaningTaskSummary.model_validate(task).model_dump()
+        node_states = None
         if task.status in ("pending", "running"):
             node_states = await read_node_progress(str(task.id))
-            if node_states:
-                summary["node_states"] = node_states
+        if not node_states:
+            node_states = derive_node_states((task.agent_topology or {}).get("node_history"))
+        if node_states:
+            summary["node_states"] = node_states
         summaries.append(summary)
 
     return ApiResponse(data=summaries)
@@ -1142,4 +1160,3 @@ async def ocr_upload_and_clean(
             "quality_report": result.get("quality_report"),
         }
     )
-

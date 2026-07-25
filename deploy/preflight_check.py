@@ -88,6 +88,24 @@ def _read_env_file(env_path: Path) -> CheckResult:
     return CheckResult("env_file", "ok", f"已检测到环境文件: {env_path}")
 
 
+def _check_env_file_syntax(env_path: Path) -> CheckResult:
+    malformed_lines: list[int] = []
+    for line_number, raw_line in enumerate(env_path.read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" not in raw_line:
+            malformed_lines.append(line_number)
+
+    if malformed_lines:
+        return CheckResult(
+            "env_file_syntax",
+            "error",
+            f"Invalid env file lines: {', '.join(str(line) for line in malformed_lines)}",
+        )
+    return CheckResult("env_file_syntax", "ok", "Environment file syntax is valid.")
+
+
 def _check_security_settings() -> list[CheckResult]:
     results: list[CheckResult] = []
     secret_key = os.getenv("SECRET_KEY", "")
@@ -271,6 +289,8 @@ async def _check_api_health() -> CheckResult:
 async def run_checks(*, env_path: Path, include_api: bool, config_only: bool) -> list[CheckResult]:
     results: list[CheckResult] = []
     results.append(_read_env_file(env_path))
+    if env_path.exists():
+        results.append(_check_env_file_syntax(env_path))
     results.extend(_check_security_settings())
     results.extend(_check_service_credentials())
     results.extend(_check_runtime_dirs())

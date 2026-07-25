@@ -52,11 +52,15 @@ export function stringifyValue(value: unknown): string {
 export function getTaskStatusMeta(status?: string): { color: string; label: string; progress: number } {
   switch ((status || "").toLowerCase()) {
     case "success":
+    case "completed":
       return { color: "success", label: "成功", progress: 100 };
+    case "error":
     case "failed":
       return { color: "error", label: "失败", progress: 100 };
     case "running":
       return { color: "processing", label: "运行中", progress: 60 };
+    case "skipped":
+      return { color: "warning", label: "已跳过", progress: 100 };
     case "paused":
       return { color: "warning", label: "暂停", progress: 45 };
     case "rollback":

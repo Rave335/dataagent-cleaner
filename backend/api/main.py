@@ -32,8 +32,8 @@ from backend.common.tracing import init_langfuse
 from backend.models.service import create_api_audit_log
 
 logger = setup_logger("dataagent", os.getenv("APP_LOG_LEVEL", "INFO"))
-AUDIT_EXCLUDED_PATHS = {"/docs", "/redoc", "/openapi.json", "/metrics", "/health"}
-RATE_LIMIT_EXCLUDED_PATHS = {"/health", "/metrics", "/", "/docs", "/redoc", "/openapi.json"}
+AUDIT_EXCLUDED_PATHS = {"/docs", "/redoc", "/openapi.json", "/metrics", "/health", "/health/live", "/health/ready"}
+RATE_LIMIT_EXCLUDED_PATHS = {"/health", "/health/live", "/health/ready", "/metrics", "/", "/docs", "/redoc", "/openapi.json"}
 _audit_persistence_disabled = False
 
 

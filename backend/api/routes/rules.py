@@ -126,8 +126,6 @@ async def preview_rule(
     user: AuthenticatedUser = Depends(require_permission("rules:manage")),
 ) -> ApiResponse:
     del user
-    if is_db_temporarily_unavailable():
-        raise HTTPException(status_code=503, detail="数据库暂时不可用")
     try:
         yaml.safe_dump(rule_definition, sort_keys=False)
     except Exception as exc:

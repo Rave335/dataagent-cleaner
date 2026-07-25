@@ -79,25 +79,34 @@ def node_progress_key(task_id: str) -> str:
     return f"dataagent:task:{task_id}:nodes"
 
 
+def derive_node_states(node_history: list[dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
+    nodes: dict[str, dict[str, Any]] = {}
+    for entry in node_history or []:
+        node_name = str(entry.get("node", "")).strip()
+        if not node_name:
+            continue
+        details = entry.get("details", {}) or {}
+        duration = details.get("duration_ms")
+        hint = ""
+        if duration not in (None, ""):
+            hint = f"{duration}ms"
+        elif details.get("skipped"):
+            hint = "skipped"
+        nodes[node_name] = {
+            "status": str(entry.get("status", "unknown")),
+            "hint": hint,
+            "duration_ms": duration if isinstance(duration, int | float) else None,
+        }
+    return nodes
+
+
 async def write_node_progress(task_id: str, node_history: list[dict[str, Any]]) -> None:
     """Persist current node states to Redis for real-time task list display."""
     try:
         from backend.api.dependencies import get_redis_client
         redis_client = await get_redis_client()
-        nodes: dict[str, dict[str, Any]] = {}
-        for entry in node_history:
-            node_name = str(entry.get("node", ""))
-            if not node_name:
-                continue
-            hint = ""
-            duration = entry.get("details", {}).get("duration_ms")
-            if duration:
-                hint = f"{duration}ms"
-            nodes[node_name] = {
-                "status": str(entry.get("status", "unknown")),
-                "hint": hint,
-            }
-        redis_client.set(node_progress_key(task_id), json.dumps(nodes, ensure_ascii=False), ex=3600)
+        nodes = derive_node_states(node_history)
+        await redis_client.set(node_progress_key(task_id), json.dumps(nodes, ensure_ascii=False), ex=3600)
     except Exception:
         pass
 
@@ -107,7 +116,7 @@ async def read_node_progress(task_id: str) -> dict[str, dict[str, Any]] | None:
     try:
         from backend.api.dependencies import get_redis_client
         redis_client = await get_redis_client()
-        raw = redis_client.get(node_progress_key(task_id))
+        raw = await redis_client.get(node_progress_key(task_id))
         if raw:
             return json.loads(raw)
     except Exception:

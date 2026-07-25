@@ -305,7 +305,6 @@ export function UploadPreviewPage() {
                   uid: `${idx}-${file.name}`,
                   name: file.name,
                   status: "done" as const,
-                  originFileObj: file,
                 }))}
                 beforeUpload={(file) => {
                   setSelectedFiles((prev) => [...prev, file]);

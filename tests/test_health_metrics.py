@@ -12,8 +12,16 @@ def test_health_endpoint_returns_status_and_request_id() -> None:
     assert response.status_code == 200
     assert response.headers.get("X-Request-ID")
     payload = response.json()
-    assert "status" in payload
-    assert {"postgres", "redis", "neo4j", "chroma"} <= payload.keys()
+    assert payload["code"] == 0
+    assert "status" in payload["data"]
+    assert {"postgres", "redis", "neo4j", "chroma", "minio"} <= payload["data"].keys()
+
+
+def test_health_live_endpoint_returns_ok() -> None:
+    client = TestClient(app)
+    response = client.get("/health/live")
+    assert response.status_code == 200
+    assert response.json()["data"]["status"] == "ok"
 
 
 def test_metrics_endpoint_exposes_prometheus_payload() -> None:

@@ -14,6 +14,33 @@ interface WorkflowGraphProps {
   states?: Record<string, WorkflowNodeState>;
 }
 
+function formatNodeDuration(durationMs: number): string {
+  if (durationMs < 1000) {
+    return `${durationMs} ms`;
+  }
+  if (durationMs < 10_000) {
+    return `${(durationMs / 1000).toFixed(1)} 秒`;
+  }
+  return `${Math.round(durationMs / 1000)} 秒`;
+}
+
+function WorkflowNodeMetaBlock({ state }: { state?: WorkflowNodeState }) {
+  if (!state?.durationMs && !state?.hint) {
+    return null;
+  }
+
+  return (
+    <>
+      {state.durationMs ? (
+        <Typography.Text type="secondary">
+          耗时 {formatNodeDuration(state.durationMs)}
+        </Typography.Text>
+      ) : null}
+      {state.hint ? <Typography.Text type="secondary">{state.hint}</Typography.Text> : null}
+    </>
+  );
+}
+
 export function WorkflowGraph({ title = "LangGraph 工作流", states = {} }: WorkflowGraphProps) {
   const primaryNodes = DEFAULT_WORKFLOW_NODES.filter((item) => !item.optional);
   const secondaryNodes = DEFAULT_WORKFLOW_NODES.filter((item) => item.optional);
@@ -23,7 +50,9 @@ export function WorkflowGraph({ title = "LangGraph 工作流", states = {} }: Wo
       <Space direction="vertical" size={20} style={{ width: "100%" }}>
         <Row gutter={[16, 16]}>
           {primaryNodes.map((node, index) => {
-            const meta = getTaskStatusMeta(states[node.key]?.status);
+            const state = states[node.key];
+            const meta = getTaskStatusMeta(state?.status);
+
             return (
               <Col xs={24} md={12} xl={6} key={node.key}>
                 <Card className="workflow-node-card" size="small">
@@ -38,25 +67,21 @@ export function WorkflowGraph({ title = "LangGraph 工作流", states = {} }: Wo
                     <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
                       {node.description}
                     </Typography.Paragraph>
-                    {states[node.key]?.durationMs ? (
-                      <Typography.Text type="secondary">
-                        耗时 {Math.round((states[node.key]?.durationMs || 0) / 1000)} 秒
-                      </Typography.Text>
-                    ) : null}
-                    {states[node.key]?.hint ? (
-                      <Typography.Text type="secondary">{states[node.key]?.hint}</Typography.Text>
-                    ) : null}
+                    <WorkflowNodeMetaBlock state={state} />
                   </Space>
                 </Card>
               </Col>
             );
           })}
         </Row>
+
         <div>
           <Typography.Text strong>可插拔节点</Typography.Text>
           <Row gutter={[16, 16]} style={{ marginTop: 12 }}>
             {secondaryNodes.map((node) => {
-              const meta = getTaskStatusMeta(states[node.key]?.status);
+              const state = states[node.key];
+              const meta = getTaskStatusMeta(state?.status);
+
               return (
                 <Col xs={24} md={12} key={node.key}>
                   <Card size="small" className="workflow-node-card workflow-node-card-optional">
@@ -71,6 +96,7 @@ export function WorkflowGraph({ title = "LangGraph 工作流", states = {} }: Wo
                       <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
                         {node.description}
                       </Typography.Paragraph>
+                      <WorkflowNodeMetaBlock state={state} />
                     </Space>
                   </Card>
                 </Col>

@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { MetricCard } from "@/components/common/MetricCard";
 import { PageIntro } from "@/components/common/PageIntro";
 import { TaskStatusTag } from "@/components/common/StatusTag";
+import { DEFAULT_WORKFLOW_NODES } from "@/constants/workflow";
 import { deleteCleaningTask, listCleaningTasks } from "@/services/api/cleaning";
 import type { CleaningTaskSummary } from "@/types/api";
 import { formatDateTime, formatNumber, formatPercent, getTaskStatusMeta } from "@/utils/format";
@@ -21,6 +22,8 @@ const NODE_LABELS: Record<string, string> = {
   evolver: "演化",
 };
 
+const NODE_TITLES = Object.fromEntries(DEFAULT_WORKFLOW_NODES.map((item) => [item.key, item.title]));
+
 const STATUS_COLOR: Record<string, string> = {
   success: "green",
   running: "blue",
@@ -28,6 +31,90 @@ const STATUS_COLOR: Record<string, string> = {
   error: "red",
   skipped: "default",
 };
+
+const COMPLETED_NODE_STATUSES = new Set(["success", "completed", "skipped"]);
+const FAILED_NODE_STATUSES = new Set(["failed", "error"]);
+
+type ProgressStatus = "normal" | "active" | "exception" | "success";
+
+function normalizeStatus(status?: string | null): string {
+  return (status || "").trim().toLowerCase();
+}
+
+function getNodeLabel(nodeKey: string): string {
+  return NODE_LABELS[nodeKey] || NODE_TITLES[nodeKey] || nodeKey;
+}
+
+function resolveStageKeys(record: CleaningTaskSummary): string[] {
+  const states = record.node_states || {};
+  return DEFAULT_WORKFLOW_NODES
+    .filter((item) => !item.optional || Boolean(states[item.key]))
+    .map((item) => item.key);
+}
+
+function getStageProgress(record: CleaningTaskSummary): { percent: number; status: ProgressStatus; detail: string } {
+  const taskStatus = normalizeStatus(record.status);
+  const states = record.node_states || {};
+  const stageKeys = resolveStageKeys(record);
+  const totalStages = Math.max(stageKeys.length, 1);
+  const stagePercent = 100 / totalStages;
+
+  if (taskStatus === "success") {
+    return {
+      percent: 100,
+      status: "success",
+      detail: `${totalStages}/${totalStages} 阶段完成`,
+    };
+  }
+
+  let completedStages = 0;
+  let runningStageKey: string | null = null;
+  let failedStageKey: string | null = null;
+
+  for (const stageKey of stageKeys) {
+    const stageStatus = normalizeStatus(states[stageKey]?.status);
+    if (COMPLETED_NODE_STATUSES.has(stageStatus)) {
+      completedStages += 1;
+      continue;
+    }
+    if (!runningStageKey && stageStatus === "running") {
+      runningStageKey = stageKey;
+      continue;
+    }
+    if (!failedStageKey && FAILED_NODE_STATUSES.has(stageStatus)) {
+      failedStageKey = stageKey;
+    }
+  }
+
+  let percent = Math.round(completedStages * stagePercent);
+  let status: ProgressStatus = "normal";
+  let detail = completedStages > 0 ? `${completedStages}/${totalStages} 阶段完成` : "等待开始";
+
+  if (runningStageKey) {
+    percent = Math.min(99, Math.max(percent + Math.round(stagePercent * 0.5), 1));
+    status = "active";
+    detail = `${getNodeLabel(runningStageKey)} 进行中`;
+  } else if (failedStageKey) {
+    percent = Math.min(99, Math.max(percent + Math.round(stagePercent * 0.5), 1));
+    status = "exception";
+    detail = `${getNodeLabel(failedStageKey)} 执行失败`;
+  } else if (taskStatus === "running") {
+    const fallbackPercent = Math.max(percent, 10);
+    percent = Object.keys(states).length > 0 ? fallbackPercent : 10;
+    status = "active";
+    detail = completedStages > 0 ? `${completedStages}/${totalStages} 阶段完成` : "任务运行中";
+  } else if (taskStatus === "pending") {
+    percent = completedStages > 0 ? percent : 0;
+    detail = completedStages > 0 ? `${completedStages}/${totalStages} 阶段完成` : "等待开始";
+  } else {
+    const meta = getTaskStatusMeta(record.status);
+    percent = Math.max(percent, meta.progress);
+    status = meta.color === "error" ? "exception" : "normal";
+    detail = completedStages > 0 ? `${completedStages}/${totalStages} 阶段完成` : meta.label;
+  }
+
+  return { percent, status, detail };
+}
 
 export function TasksPage() {
   const [keyword, setKeyword] = useState("");
@@ -39,11 +126,13 @@ export function TasksPage() {
     queryFn: listCleaningTasks,
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (!data || data.length === 0) return 10_000;
+      if (!data || data.length === 0) {
+        return 10_000;
+      }
       const hasRunning = data.some((t: CleaningTaskSummary) => t.status === "running" || t.status === "pending");
       return hasRunning ? 3_000 : 15_000;
     },
-    placeholderData: []
+    placeholderData: [],
   });
 
   const tasks = taskQuery.data || [];
@@ -76,36 +165,44 @@ export function TasksPage() {
       title: "任务 ID",
       dataIndex: "id",
       key: "id",
-      ellipsis: true
+      ellipsis: true,
     },
     {
       title: "工作流",
       dataIndex: "workflow_name",
-      key: "workflow_name"
+      key: "workflow_name",
     },
     {
       title: "状态",
       dataIndex: "status",
       key: "status",
-      render: (value: string) => <TaskStatusTag status={value} />
+      render: (value: string) => <TaskStatusTag status={value} />,
     },
     {
       title: "节点进度",
       key: "nodes",
-      width: 200,
+      width: 220,
       render: (_value, record) => {
         const states = record.node_states;
         if (!states || Object.keys(states).length === 0) {
           if (record.status === "running" || record.status === "pending") {
-            return <Typography.Text type="secondary" style={{ fontSize: 12 }}>等待开始</Typography.Text>;
+            return (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                等待开始
+              </Typography.Text>
+            );
           }
-          return <Typography.Text type="secondary" style={{ fontSize: 12 }}>--</Typography.Text>;
+          return (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              --
+            </Typography.Text>
+          );
         }
         return (
           <Space size={2} wrap>
             {Object.entries(states).map(([node, info]) => {
-              const label = NODE_LABELS[node] || node;
-              const color = STATUS_COLOR[info.status] || "default";
+              const label = getNodeLabel(node);
+              const color = STATUS_COLOR[normalizeStatus(info.status)] || "default";
               const tooltip = `${node}: ${info.status}${info.hint ? ` (${info.hint})` : ""}`;
               return (
                 <Tooltip key={node} title={tooltip}>
@@ -117,37 +214,41 @@ export function TasksPage() {
             })}
           </Space>
         );
-      }
+      },
     },
     {
       title: "阶段进度",
       key: "progress",
+      width: 220,
       render: (_value, record) => {
-        const meta = getTaskStatusMeta(record.status);
-        let percent = meta.progress;
-        if (record.status === "running" && record.total_rows && record.total_rows > 0) {
-          percent = Math.round(((record.cleaned_rows || 0) / record.total_rows) * 100);
-        }
-        return <Progress percent={percent} size="small" showInfo={false} status={meta.color === "error" ? "exception" : "normal"} />;
-      }
+        const progress = getStageProgress(record);
+        return (
+          <div style={{ minWidth: 180 }}>
+            <Progress percent={progress.percent} size="small" status={progress.status} />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {progress.detail}
+            </Typography.Text>
+          </div>
+        );
+      },
     },
     {
       title: "总行数",
       dataIndex: "total_rows",
       key: "total_rows",
-      render: (value?: number | null) => formatNumber(value)
+      render: (value?: number | null) => formatNumber(value),
     },
     {
       title: "质量分",
       dataIndex: "quality_score",
       key: "quality_score",
-      render: (value?: number | null) => formatPercent(value)
+      render: (value?: number | null) => formatPercent(value),
     },
     {
       title: "创建时间",
       dataIndex: "created_at",
       key: "created_at",
-      render: (value: string) => formatDateTime(value)
+      render: (value: string) => formatDateTime(value),
     },
     {
       title: "操作",
@@ -170,13 +271,13 @@ export function TasksPage() {
             </Button>
           </Popconfirm>
         </Space>
-      )
-    }
+      ),
+    },
   ];
 
   return (
     <div className="page-shell">
-      <PageIntro title="任务列表" subtitle="支持按状态与关键词过滤，并轮询展示最新任务态。" />
+      <PageIntro title="任务列表" subtitle="支持按状态与关键字过滤，并轮询展示最新任务状态。" />
 
       <Row gutter={[16, 16]}>
         <Col xs={24} md={8}>
@@ -211,13 +312,13 @@ export function TasksPage() {
               { label: "成功", value: "success" },
               { label: "失败", value: "failed" },
               { label: "暂停", value: "paused" },
-              { label: "回滚", value: "rollback" }
+              { label: "回滚", value: "rollback" },
             ]}
           />
         </Space>
         <Table<CleaningTaskSummary>
           rowKey="id"
-          loading={taskQuery.isFetching && !taskQuery.data}
+          loading={taskQuery.isLoading}
           columns={columns}
           dataSource={filteredTasks}
           pagination={{ pageSize: 10 }}

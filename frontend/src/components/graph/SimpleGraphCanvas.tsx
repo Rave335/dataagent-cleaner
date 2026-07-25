@@ -22,36 +22,71 @@ interface SimpleGraphCanvasProps {
   height?: number;
 }
 
+type PositionedGraphNode = GraphNode & {
+  renderX: number;
+  renderY: number;
+};
+
+const NODE_WIDTH = 150;
+const NODE_HALF_WIDTH = NODE_WIDTH / 2;
+const NODE_HALF_HEIGHT = 56;
+const CANVAS_PADDING = 40;
+
 export function SimpleGraphCanvas({
   nodes,
   edges,
   width = 920,
-  height = 420
+  height = 420,
 }: SimpleGraphCanvasProps) {
   if (nodes.length === 0) {
     return <Empty description="暂无可展示节点" />;
   }
 
-  const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+  const minX = Math.min(...nodes.map((node) => node.x - NODE_HALF_WIDTH));
+  const minY = Math.min(...nodes.map((node) => node.y - NODE_HALF_HEIGHT));
+  const offsetX = minX < CANVAS_PADDING ? CANVAS_PADDING - minX : 0;
+  const offsetY = minY < CANVAS_PADDING ? CANVAS_PADDING - minY : 0;
+
+  const positionedNodes: PositionedGraphNode[] = nodes.map((node) => ({
+    ...node,
+    renderX: node.x + offsetX,
+    renderY: node.y + offsetY,
+  }));
+
+  const canvasWidth = Math.max(
+    width,
+    Math.max(...positionedNodes.map((node) => node.renderX + NODE_HALF_WIDTH + CANVAS_PADDING)),
+  );
+  const canvasHeight = Math.max(
+    height,
+    Math.max(...positionedNodes.map((node) => node.renderY + NODE_HALF_HEIGHT + CANVAS_PADDING)),
+  );
+
+  const nodeMap = new Map(positionedNodes.map((node) => [node.id, node]));
 
   return (
-    <div className="graph-canvas" style={{ height }}>
-      <svg viewBox={`0 0 ${width} ${height}`} className="graph-canvas-svg" preserveAspectRatio="none">
+    <div className="graph-canvas" style={{ height: canvasHeight }}>
+      <svg
+        viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
+        className="graph-canvas-svg"
+        preserveAspectRatio="none"
+      >
         {edges.map((edge) => {
           const source = nodeMap.get(edge.source);
           const target = nodeMap.get(edge.target);
           if (!source || !target) {
             return null;
           }
-          const centerX = (source.x + target.x) / 2;
-          const centerY = (source.y + target.y) / 2;
+          const centerX = (source.renderX + target.renderX) / 2;
+          const centerY = (source.renderY + target.renderY) / 2;
+
           return (
             <g key={`${edge.source}-${edge.target}`}>
               <line
-                x1={source.x}
-                y1={source.y}
-                x2={target.x}
-                y2={target.y}
+                x1={source.renderX}
+                y1={source.renderY}
+                x2={target.renderX}
+                y2={target.renderY}
                 stroke="#94a3b8"
                 strokeWidth="2"
                 strokeDasharray="4 4"
@@ -65,11 +100,11 @@ export function SimpleGraphCanvas({
           );
         })}
       </svg>
-      {nodes.map((node) => (
+      {positionedNodes.map((node) => (
         <div
           key={node.id}
           className={`graph-node graph-node-${node.type}`}
-          style={{ left: node.x, top: node.y }}
+          style={{ left: node.renderX, top: node.renderY }}
         >
           <Typography.Text strong>{node.label}</Typography.Text>
           {node.description ? (

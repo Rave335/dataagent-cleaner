@@ -159,7 +159,8 @@ def test_auth_requires_redis_when_enabled(monkeypatch: MonkeyPatch) -> None:
         json={"username": "admin", "password": "admin123", "role": "admin"},
     )
     assert response.status_code == 503
-    assert "Redis is required" in response.json()["detail"]
+    assert "Redis" in response.json()["detail"]
+    assert "请先确认 Redis 服务可用" in response.json()["detail"]
 
 
 def test_field_encryption_stable_without_env_key(monkeypatch: MonkeyPatch) -> None:

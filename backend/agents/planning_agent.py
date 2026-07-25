@@ -257,7 +257,7 @@ class PlanningAgent(BaseAgent):
     async def _call_llm(self, prompt: str) -> str:
         api_key = os.getenv("DEEPSEEK_API_KEY", "")
         base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-        model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+        model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
 
         if not api_key or api_key == "sk-":
             return self._fallback_response(prompt)
@@ -276,8 +276,8 @@ class PlanningAgent(BaseAgent):
                 ],
             )
         except Exception as exc:
-            self.logger.exception("DeepSeek call failed")
-            raise RuntimeError(f"DeepSeek call failed: {exc}") from exc
+            self.logger.warning("DeepSeek call failed, falling back to local planning response: %s", exc)
+            return self._fallback_response(prompt)
         return response.choices[0].message.content or "{}"
 
     @staticmethod
@@ -353,7 +353,7 @@ class PlanningAgent(BaseAgent):
                     plan[key] = value
 
         plan["workflow_name"] = str(plan.get("workflow_name") or workflow_name).strip() or workflow_name
-        output_source = plan.get("output_format") or requested_output_format
+        output_source = requested_output_format or plan.get("output_format")
         plan["output_format"] = self._infer_output_format(output_source, user_goal=user_goal, file_type=source_type)
         plan["source_type"] = plan.get("source_type") or source_type
         plan["target_columns"] = self._normalize_list(plan.get("target_columns")) or columns

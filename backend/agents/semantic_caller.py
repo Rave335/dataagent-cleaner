@@ -107,7 +107,7 @@ class SemanticCallerAgent(BaseAgent):
     async def _call_llm(self, prompt: str) -> str:
         api_key = os.getenv("DEEPSEEK_API_KEY", "")
         base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-        model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+        model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
 
         if not api_key or api_key == "sk-":
             return self._fallback_response(prompt)
@@ -126,8 +126,8 @@ class SemanticCallerAgent(BaseAgent):
                 ],
             )
         except Exception as exc:
-            self.logger.exception("DeepSeek call failed")
-            raise RuntimeError(f"DeepSeek call failed: {exc}") from exc
+            self.logger.warning("DeepSeek call failed, falling back to local semantic response: %s", exc)
+            return self._fallback_response(prompt)
         return response.choices[0].message.content or "{}"
 
     @staticmethod

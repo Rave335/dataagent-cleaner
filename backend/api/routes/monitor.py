@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.auth import AuthenticatedUser, require_permission
 from backend.api.dependencies import get_db_session, get_redis_client, is_redis_temporarily_unavailable
+from backend.core.graph_state import derive_node_states, read_node_progress
 from backend.data_engine.lake_io import LakeIO
 from backend.models.db_models import ExecutionLog, QualityReport
 from backend.models.schemas import (
@@ -35,7 +36,17 @@ async def task_monitor(
     task = await get_cleaning_task(db, uuid.UUID(task_id))
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    return ApiResponse(data={"task": CleaningTaskRead.model_validate(task)})
+    task_payload = CleaningTaskRead.model_validate(task).model_dump()
+
+    node_states = None
+    if task.status in ("pending", "running"):
+        node_states = await read_node_progress(task_id)
+    if not node_states:
+        node_states = derive_node_states((task.agent_topology or {}).get("node_history"))
+    if node_states:
+        task_payload["node_states"] = node_states
+
+    return ApiResponse(data={"task": task_payload})
 
 
 @router.get("/tasks/{task_id}/quality", response_model=ApiResponse)

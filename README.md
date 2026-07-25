@@ -161,15 +161,18 @@ This deployment starts:
 - `chroma`
 - `minio`
 
+By default, only `nginx` is bound to all interfaces. The API and middleware ports are bound to `127.0.0.1` unless you override `*_BIND_IP` in `.env.production.local`.
+
 ### 3. Verify services
 
 ```powershell
 curl http://localhost:8000/health
+curl http://localhost:8000/health/ready
 curl http://localhost:8000/metrics
 E:\DataAgent\.venv\Scripts\python.exe E:\DataAgent\deploy\preflight_check.py --include-api
 ```
 
-The `/health` response should now report `postgres`, `redis`, `neo4j`, `chroma`, and `minio`.
+The `/health` response should report dependency states. `/health/ready` should return HTTP `200` only when `postgres`, `redis`, `neo4j`, `chroma`, and `minio` are all ready.
 
 ## Deployment Notes
 
