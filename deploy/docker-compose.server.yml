@@ -40,6 +40,9 @@ services:
     volumes:
       - runtime_data:/app/runtime
       - /home/ubuntu/easyocr_models:/root/.EasyOCR/model
+      - /home/ubuntu/model_cache/chroma:/root/.cache/chroma
+      - /home/ubuntu/model_cache/sentence_transformers:/root/.cache/sentence_transformers
+      - /home/ubuntu/model_cache/torch:/root/.cache/torch
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8000/health/ready >/dev/null 2>&1 || exit 1"]
       interval: 20s
@@ -97,6 +100,9 @@ services:
         condition: service_healthy
     volumes:
       - runtime_data:/app/runtime
+      - /home/ubuntu/model_cache/chroma:/root/.cache/chroma
+      - /home/ubuntu/model_cache/sentence_transformers:/root/.cache/sentence_transformers
+      - /home/ubuntu/model_cache/torch:/root/.cache/torch
     networks:
       - dataagent-net
 
