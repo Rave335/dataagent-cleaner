@@ -1,0 +1,34 @@
+# Environment files (contain secrets, use env_file in compose)
+.env
+.env.*
+deploy/.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# IDE
+.idea/
+.vscode/
+
+# Data & Models
+chroma_data/
+runtime/
+logs/
+*.pkl
+models/
+
+# Git
+.git/
+.gitignore
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# OS
+.DS_Store
+Thumbs.db
