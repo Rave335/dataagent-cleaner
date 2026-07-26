@@ -53,7 +53,10 @@ class TextSerializer:
 
         sections.append("## 数据记录")
         sections.append("")
-        sections.append(df_subset.to_markdown(index=False))
+        try:
+            sections.append(df_subset.to_markdown(index=False))
+        except ImportError:
+            sections.append(df_subset.to_csv(index=False))
         sections.append("")
 
         if max_rows and len(df) > max_rows:

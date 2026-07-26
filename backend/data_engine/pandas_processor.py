@@ -49,7 +49,13 @@ class PandasProcessor:
             kwargs["encoding"] = "utf-8"
 
         logger.info("Reading file %s as %s", path, ext)
-        df = reader(str(path), **kwargs)
+        try:
+            df = reader(str(path), **kwargs)
+        except Exception as exc:
+            if isinstance(exc, pd.errors.EmptyDataError) or "No columns to parse" in str(exc):
+                logger.warning("Empty file detected: %s, returning empty DataFrame", path)
+                return pd.DataFrame()
+            raise
         logger.info("Loaded %s rows and %s columns", len(df), len(df.columns))
         return df
 

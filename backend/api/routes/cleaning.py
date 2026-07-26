@@ -1071,6 +1071,9 @@ async def ocr_upload_and_clean(
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"OCR 结果解析失败: {exc}") from exc
 
+    if ocr_dataframe.empty:
+        raise HTTPException(status_code=422, detail="图片中未检测到文字，请上传包含文字的图片")
+
     normalized_output_format = _normalize_output_format(output_format)
     intermediate_format = "csv"
     output_file_name = Path(file.filename or "ocr_input.png").stem + f".{intermediate_format}"

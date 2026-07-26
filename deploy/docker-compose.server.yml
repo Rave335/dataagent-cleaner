@@ -9,8 +9,8 @@ services:
       dockerfile: deploy/Dockerfile.api
     container_name: dataagent-api
     restart: unless-stopped
-    mem_limit: 256m
-    memswap_limit: 512m
+    mem_limit: 1536m
+    memswap_limit: 2560m
     env_file:
       - ../.env.server
     environment:
@@ -25,6 +25,7 @@ services:
       CLEANING_INPUT_DIR: /app/runtime/inputs
       CLEANING_OUTPUT_DIR: /app/runtime/outputs
       CLEANING_PREVIEW_DIR: /app/runtime/previews
+      EASYOCR_MODULE_PATH: /root/.EasyOCR/model
     ports:
       - "8000:8000"
     depends_on:
@@ -38,6 +39,7 @@ services:
         condition: service_healthy
     volumes:
       - runtime_data:/app/runtime
+      - /home/ubuntu/easyocr_models:/root/.EasyOCR/model
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8000/health/ready >/dev/null 2>&1 || exit 1"]
       interval: 20s
@@ -68,8 +70,8 @@ services:
       dockerfile: deploy/Dockerfile.worker
     container_name: dataagent-worker
     restart: unless-stopped
-    mem_limit: 384m
-    memswap_limit: 768m
+    mem_limit: 512m
+    memswap_limit: 1024m
     env_file:
       - ../.env.server
     environment:
@@ -162,8 +164,8 @@ services:
     image: chromadb/chroma:latest
     container_name: dataagent-chroma
     restart: unless-stopped
-    mem_limit: 128m
-    memswap_limit: 256m
+    mem_limit: 256m
+    memswap_limit: 512m
     ports:
       - "8001:8000"
     environment:
@@ -186,8 +188,8 @@ services:
     image: minio/minio:latest
     container_name: dataagent-minio
     restart: unless-stopped
-    mem_limit: 128m
-    memswap_limit: 256m
+    mem_limit: 256m
+    memswap_limit: 512m
     ports:
       - "9000:9000"
       - "9001:9001"
@@ -210,17 +212,17 @@ services:
     image: neo4j:5-community
     container_name: dataagent-neo4j
     restart: unless-stopped
-    mem_limit: 256m
-    memswap_limit: 640m
+    mem_limit: 384m
+    memswap_limit: 768m
     ports:
       - "7474:7474"
       - "7687:7687"
     environment:
       NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-neo4j123}
       NEO4J_PLUGINS: '["apoc"]'
-      NEO4J_server_memory_heap_initial__size: 128m
-      NEO4J_server_memory_heap_max__size: 192m
-      NEO4J_server_memory_pagecache_size: 64m
+      NEO4J_server_memory_heap_initial__size: 192m
+      NEO4J_server_memory_heap_max__size: 256m
+      NEO4J_server_memory_pagecache_size: 80m
       NEO4J_dbms_security_procedures_unrestricted: apoc.*
     volumes:
       - neo4j_data:/data

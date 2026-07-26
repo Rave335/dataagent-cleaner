@@ -58,6 +58,9 @@ def _parse_optional_uuid(value: str | None) -> uuid.UUID | None:
 async def lifespan(app: FastAPI):
     logger.info("Starting DataAgent-Cleaner API.")
     init_langfuse()
+    from backend.data_engine.image_ocr_processor import prewarm_ocr_reader
+    prewarm_ocr_reader(["ch_sim", "en"], gpu=False)
+    logger.info("EasyOCR reader pre-warmed.")
     yield
     await close_resources()
     logger.info("Stopped DataAgent-Cleaner API.")

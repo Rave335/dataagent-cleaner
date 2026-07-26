@@ -15,6 +15,16 @@ logger = get_logger("image_ocr_processor")
 SUPPORTED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp", ".webp"}
 SUPPORTED_PDF_SUFFIX = ".pdf"
 
+_shared_reader = None  # type: ignore[assignment]
+
+
+def prewarm_ocr_reader(lang: list[str] | None = None, gpu: bool = False) -> None:
+    """Pre-load EasyOCR models at startup to avoid per-request memory spikes."""
+    global _shared_reader
+    import easyocr
+    _shared_reader = easyocr.Reader(lang or ["ch_sim", "en"], gpu=gpu)
+    logger.info("EasyOCR reader pre-warmed (lang=%s, gpu=%s)", lang or ["ch_sim", "en"], gpu)
+
 
 class ImageOCRProcessor:
     """Reads images/PDFs via EasyOCR and returns a DataFrame of extracted text."""
@@ -26,9 +36,15 @@ class ImageOCRProcessor:
 
     @property
     def reader(self):
-        if self._reader is None:
-            import easyocr
-            self._reader = easyocr.Reader(self.lang, gpu=self.gpu)
+        if self._reader is not None:
+            logger.info("Using instance reader")
+            return self._reader
+        if _shared_reader is not None:
+            logger.info("Using shared reader (models pre-warmed)")
+            return _shared_reader
+        logger.warning("No shared reader available, loading models now")
+        import easyocr
+        self._reader = easyocr.Reader(self.lang, gpu=self.gpu)
         return self._reader
 
     @staticmethod
@@ -44,7 +60,7 @@ class ImageOCRProcessor:
         return enhanced
 
     @staticmethod
-    def _load_image(path: str | Path) -> np.ndarray:
+    def _load_image(path: str | Path, max_dim: int = 1280) -> np.ndarray:
         import cv2
 
         path_str = str(path)
@@ -56,13 +72,22 @@ class ImageOCRProcessor:
                 images = convert_from_path(path_str, first_page=1, last_page=1)
                 if not images:
                     raise ValueError("PDF contains no pages")
-                return cv2.cvtColor(np.array(images[0]), cv2.COLOR_RGB2BGR)
+                image = cv2.cvtColor(np.array(images[0]), cv2.COLOR_RGB2BGR)
             except ImportError:
                 raise ImportError("pdf2image is required to read PDF files. Install with: pip install pdf2image")
+        else:
+            image = cv2.imread(path_str)
 
-        image = cv2.imread(path_str)
         if image is None:
             raise ValueError(f"Failed to load image: {path_str}")
+
+        h, w = image.shape[:2]
+        if max(h, w) > max_dim:
+            scale = max_dim / max(h, w)
+            new_w, new_h = int(w * scale), int(h * scale)
+            image = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+            logger.info("Resized image from %dx%d to %dx%d", w, h, new_w, new_h)
+
         return image
 
     def read_file(self, file_path: str | Path, **kwargs: Any) -> pd.DataFrame:
