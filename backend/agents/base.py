@@ -19,6 +19,7 @@ class AgentContext:
     task_id: str
     dataset_id: str | None = None
     workflow_name: str | None = None
+    owner_user_id: str | None = None
     trace_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     metadata: dict[str, Any] = field(default_factory=dict)
 

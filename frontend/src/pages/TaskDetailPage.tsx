@@ -1,8 +1,8 @@
 import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, Col, Descriptions, Form, Input, Progress, Row, Table, Tag, Timeline, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { QualityRadarChart } from "@/components/charts/QualityRadarChart";
@@ -13,9 +13,10 @@ import { WorkflowGraph, type WorkflowNodeState } from "@/components/workflow/Wor
 import { downloadCleaningOutput } from "@/services/api/cleaning";
 import { listDataSources } from "@/services/api/dataSources";
 import { getTaskEvents, getTaskLogs, getTaskMonitor, getTaskQuality, rollbackTable } from "@/services/api/monitor";
-import type { CleaningTaskRead, ExecutionLogRead, RollbackRequest } from "@/types/api";
+import type { CleaningTaskRead, CleaningTaskSummary, ExecutionLogRead, RollbackRequest } from "@/types/api";
 import { getErrorMessage } from "@/utils/errors";
 import { formatDateTime, formatNumber, formatPercent } from "@/utils/format";
+import { getWorkflowLabel } from "@/utils/workflow";
 
 const logColumns: ColumnsType<ExecutionLogRead> = [
   { title: "时间", dataIndex: "created_at", key: "created_at", render: (value: string) => formatDateTime(value) },
@@ -34,6 +35,7 @@ const logColumns: ColumnsType<ExecutionLogRead> = [
 type WorkflowHistoryEntry = {
   node?: unknown;
   status?: unknown;
+  status_label?: unknown;
   details?: Record<string, unknown> | null;
 };
 
@@ -51,6 +53,13 @@ function normalizeWorkflowStatus(status?: string | null): string | undefined {
   return normalized;
 }
 
+const ACTIVE_TASK_STATUSES = new Set(["pending", "running"]);
+const TASK_POLL_INTERVAL = 3_000;
+
+function isActiveTaskStatus(status?: string | null): boolean {
+  return ACTIVE_TASK_STATUSES.has((status || "").trim().toLowerCase());
+}
+
 function buildWorkflowStates(task: CleaningTaskRead | undefined, logs: ExecutionLogRead[]): Record<string, WorkflowNodeState> {
   const workflowStates: Record<string, WorkflowNodeState> = {};
   const topology = task?.agent_topology as Record<string, unknown> | undefined;
@@ -64,6 +73,7 @@ function buildWorkflowStates(task: CleaningTaskRead | undefined, logs: Execution
     const details = entry.details || {};
     workflowStates[key] = {
       status: normalizeWorkflowStatus(String(entry.status || "")),
+      statusLabel: typeof entry.status_label === "string" ? entry.status_label : undefined,
       durationMs: typeof details.duration_ms === "number" ? details.duration_ms : null,
       hint: details.skipped ? "已跳过" : undefined,
     };
@@ -77,6 +87,7 @@ function buildWorkflowStates(task: CleaningTaskRead | undefined, logs: Execution
     workflowStates[key] = {
       ...workflowStates[key],
       status: item.error_message ? "failed" : "success",
+      statusLabel: item.error_message ? "失败" : "成功",
       durationMs: item.duration_ms,
       hint: `${item.agent_name} · ${formatDateTime(item.created_at)}`,
     };
@@ -87,6 +98,7 @@ function buildWorkflowStates(task: CleaningTaskRead | undefined, logs: Execution
     workflowStates[key] = {
       ...current,
       status: normalizeWorkflowStatus(value.status) || current?.status,
+      statusLabel: value.status_label || current?.statusLabel,
       durationMs: value.duration_ms ?? current?.durationMs ?? null,
       hint: value.hint || current?.hint,
     };
@@ -99,30 +111,44 @@ export function TaskDetailPage() {
   const { taskId } = useParams<{ taskId: string }>();
   const [rollbackForm] = Form.useForm<RollbackRequest>();
   const [downloading, setDownloading] = useState(false);
+  const queryClient = useQueryClient();
 
   const monitorQuery = useQuery({
     queryKey: ["monitor", "task", taskId],
     queryFn: () => getTaskMonitor(String(taskId)),
     enabled: Boolean(taskId),
-    refetchInterval: 10_000,
+    refetchInterval: (query) => (isActiveTaskStatus(query.state.data?.task?.status) ? TASK_POLL_INTERVAL : false),
+    refetchIntervalInBackground: true,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
+  const isTaskActive = isActiveTaskStatus(monitorQuery.data?.task?.status);
   const qualityQuery = useQuery({
     queryKey: ["monitor", "quality", taskId],
     queryFn: () => getTaskQuality(String(taskId)),
     enabled: Boolean(taskId),
-    refetchInterval: 10_000,
+    refetchInterval: isTaskActive ? TASK_POLL_INTERVAL : false,
+    refetchIntervalInBackground: true,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
   const logsQuery = useQuery({
     queryKey: ["monitor", "logs", taskId],
     queryFn: () => getTaskLogs(String(taskId)),
     enabled: Boolean(taskId),
-    refetchInterval: 10_000,
+    refetchInterval: isTaskActive ? TASK_POLL_INTERVAL : false,
+    refetchIntervalInBackground: true,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
   const eventsQuery = useQuery({
     queryKey: ["monitor", "events", taskId],
     queryFn: () => getTaskEvents(String(taskId)),
     enabled: Boolean(taskId),
-    refetchInterval: 10_000,
+    refetchInterval: isTaskActive ? TASK_POLL_INTERVAL : false,
+    refetchIntervalInBackground: true,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
   const dataSourcesQuery = useQuery({
     queryKey: ["data-sources"],
@@ -150,6 +176,35 @@ export function TaskDetailPage() {
   const dataSources = dataSourcesQuery.data || [];
   const outputDataSource = outputDataSourceId ? dataSources.find((ds) => ds.id === outputDataSourceId) || null : null;
   const workflowStates = useMemo<Record<string, WorkflowNodeState>>(() => buildWorkflowStates(task, logs), [logs, task]);
+  const refetchQuality = qualityQuery.refetch;
+  const refetchLogs = logsQuery.refetch;
+  const refetchEvents = eventsQuery.refetch;
+
+  useEffect(() => {
+    if (!task) {
+      return;
+    }
+
+    queryClient.setQueryData<CleaningTaskSummary[]>(["cleaning", "tasks"], (cachedTasks: CleaningTaskSummary[] | undefined) =>
+      cachedTasks?.map((cachedTask: CleaningTaskSummary) =>
+        cachedTask.id === task.id
+          ? {
+              ...cachedTask,
+              status: task.status,
+              total_rows: task.total_rows,
+              cleaned_rows: task.cleaned_rows,
+              quality_score: task.quality_score,
+              node_states: task.node_states ?? cachedTask.node_states,
+            }
+          : cachedTask,
+      ),
+    );
+
+    if (!isTaskActive) {
+      void queryClient.invalidateQueries({ queryKey: ["cleaning", "tasks"], refetchType: "active" });
+      void Promise.all([refetchQuality(), refetchLogs(), refetchEvents()]);
+    }
+  }, [isTaskActive, queryClient, refetchEvents, refetchLogs, refetchQuality, task]);
 
   const chunkCount = Number(topology.chunk_count || 0);
   const chunksCompleted = Number(topology.chunks_completed || 0);
@@ -212,9 +267,9 @@ export function TaskDetailPage() {
             <Descriptions column={2} size="small">
               <Descriptions.Item label="任务 ID">{task?.id || taskId}</Descriptions.Item>
               <Descriptions.Item label="状态">
-                <TaskStatusTag status={task?.status} />
+                <TaskStatusTag status={task?.status} label={task?.status_label} />
               </Descriptions.Item>
-              <Descriptions.Item label="工作流">{task?.workflow_name || "--"}</Descriptions.Item>
+              <Descriptions.Item label="工作流">{getWorkflowLabel(task?.workflow_name)}</Descriptions.Item>
               <Descriptions.Item label="数据源">{task?.data_source_id || "--"}</Descriptions.Item>
               <Descriptions.Item label="总行数">{formatNumber(task?.total_rows)}</Descriptions.Item>
               <Descriptions.Item label="清洗后行数">{formatNumber(task?.cleaned_rows)}</Descriptions.Item>

@@ -66,16 +66,24 @@ class EvolverAgent(BaseAgent):
 
         persisted = {"fields": 0, "rules": 0, "case": False}
         warnings: list[str] = []
-        if self.enable_remote_writeback:
+        owner_user_id = context.owner_user_id
+        if self.enable_remote_writeback and not owner_user_id:
+            warnings.append("knowledge_writeback_skipped: owner_user_id is required")
+        elif self.enable_remote_writeback:
             try:
                 self.graph_rag.graph_store.ensure_constraints()
-                persisted = self._persist(fields=fields, rules=rules, case_payload=case_payload)
+                persisted = self._persist(
+                    owner_user_id=owner_user_id,
+                    fields=fields,
+                    rules=rules,
+                    case_payload=case_payload,
+                )
             except Exception as exc:
                 warnings.append(f"knowledge_writeback_failed: {exc}")
                 self.logger.warning("Knowledge writeback failed for task %s: %s", context.task_id, exc)
 
         indexed_rows = 0
-        if self.enable_remote_writeback:
+        if self.enable_remote_writeback and owner_user_id:
             dataframe = payload.get("dataframe")
             if isinstance(dataframe, pd.DataFrame) and len(dataframe) > 0:
                 cols_meta = (
@@ -85,7 +93,8 @@ class EvolverAgent(BaseAgent):
                 )
                 try:
                     indexed_rows = await self._index_cleaned_data(
-                        dataframe,
+                        owner_user_id=owner_user_id,
+                        df=dataframe,
                         dataset_id=context.dataset_id or context.task_id,
                         task_id=context.task_id,
                         quality_report=payload.get("quality_report", {}),
@@ -116,6 +125,7 @@ class EvolverAgent(BaseAgent):
 
     async def _index_cleaned_data(
         self,
+        owner_user_id: str,
         df: pd.DataFrame,
         dataset_id: str,
         task_id: str,
@@ -137,12 +147,13 @@ class EvolverAgent(BaseAgent):
             max_rows=effective_max,
         )
 
-        parent_id = f"data:{dataset_id}:{task_id}"
+        parent_id = f"{owner_user_id}:data:{dataset_id}:{task_id}"
         self.graph_rag.vector_store.add_parent_document(
             parent_id=parent_id,
             document=markdown,
             metadata={
                 "kind": "cleaned_data",
+                "owner_user_id": owner_user_id,
                 "dataset_id": dataset_id,
                 "task_id": task_id,
                 "row_count": len(df),
@@ -155,12 +166,14 @@ class EvolverAgent(BaseAgent):
 
     def _persist(
         self,
+        owner_user_id: str,
         fields: list[dict[str, Any]],
         rules: list[dict[str, Any]],
         case_payload: dict[str, Any],
     ) -> dict[str, Any]:
         for field in fields:
             self.graph_rag.index_field(
+                owner_user_id=owner_user_id,
                 dataset_id=field["dataset_id"],
                 field_id=field["field_id"],
                 name=field["name"],
@@ -170,6 +183,7 @@ class EvolverAgent(BaseAgent):
 
         for rule in rules:
             self.graph_rag.index_rule(
+                owner_user_id=owner_user_id,
                 rule_id=rule["rule_id"],
                 name=rule["name"],
                 rule_type=rule["rule_type"],
@@ -178,6 +192,7 @@ class EvolverAgent(BaseAgent):
             )
 
         self.graph_rag.index_case(
+            owner_user_id=owner_user_id,
             case_id=case_payload["case_id"],
             task_id=case_payload["task_id"],
             summary=case_payload["summary"],

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import uuid
 
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +52,18 @@ async def get_current_user(authorization: str | None = Header(default=None, alia
         role=claims.get("role"),
         claims=claims,
     )
+
+
+def get_authenticated_user_id(user: AuthenticatedUser) -> uuid.UUID:
+    """Return the stable account identifier required for owned resources."""
+    raw_user_id = user.user_id or user.subject
+    try:
+        return uuid.UUID(str(raw_user_id))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录令牌缺少有效的用户标识",
+        ) from exc
 
 
 def require_admin(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:

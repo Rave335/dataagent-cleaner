@@ -33,11 +33,17 @@ export interface AuthSessionListResponse {
 
 export interface HealthCheck {
   status: string;
+  status_label?: string;
   postgres: string;
+  postgres_label?: string;
   redis: string;
+  redis_label?: string;
   neo4j: string;
+  neo4j_label?: string;
   chroma: string;
+  chroma_label?: string;
   minio: string;
+  minio_label?: string;
 }
 
 export interface RoleRead {
@@ -154,6 +160,7 @@ export interface DataSourceCreatePayload {
 
 export interface WorkflowNodeProgress {
   status: string;
+  status_label?: string;
   hint?: string;
   duration_ms?: number | null;
 }
@@ -162,6 +169,7 @@ export interface CleaningTaskSummary {
   id: string;
   workflow_name: string;
   status: string;
+  status_label?: string;
   total_rows?: number | null;
   cleaned_rows?: number | null;
   quality_score?: number | null;
@@ -273,6 +281,7 @@ export interface PreviewConfirmResponse {
   preview_id: string;
   task_id: string;
   status: string;
+  status_label?: string;
   workflow_name: string;
   output_format: string;
   input_path: string;

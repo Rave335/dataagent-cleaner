@@ -51,7 +51,10 @@ class PlanningAgent(BaseAgent):
         sample_rows = self._normalize_sample_rows(payload.get("sample_rows"))
         row_count = self._normalize_row_count(payload.get("row_count"))
         dataframe = pd.DataFrame(sample_rows) if sample_rows else pd.DataFrame(columns=columns)
-        rag_context = self._retrieve_knowledge_context(user_goal=user_goal)
+        rag_context = self._retrieve_knowledge_context(
+            user_goal=user_goal,
+            owner_user_id=context.owner_user_id,
+        )
 
         prompt = self._build_prompt(
             user_goal=user_goal,
@@ -185,11 +188,20 @@ class PlanningAgent(BaseAgent):
             return "xlsx"
         return "parquet"
 
-    def _retrieve_knowledge_context(self, user_goal: str) -> str | None:
-        if not self.enable_remote_rag:
+    def _retrieve_knowledge_context(
+        self,
+        user_goal: str,
+        owner_user_id: str | None,
+    ) -> str | None:
+        if not self.enable_remote_rag or not owner_user_id:
             return None
         try:
-            context = self.graph_rag.build_prompt_context(query=user_goal, limit=4, max_chars=1800)
+            context = self.graph_rag.build_prompt_context(
+                query=user_goal,
+                owner_user_id=owner_user_id,
+                limit=4,
+                max_chars=1800,
+            )
         except Exception as exc:
             self.logger.warning("Planning knowledge retrieval failed: %s", exc)
             return None

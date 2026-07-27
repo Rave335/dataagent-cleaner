@@ -46,30 +46,14 @@ import type {
   RuleSuggestion,
   UploadPreviewRead
 } from "@/types/api";
+import {
+  CLEANING_OUTPUT_FORMAT_OPTIONS,
+  CLEANING_SANITIZER_OPTIONS,
+  readCleaningPreferences,
+} from "@/utils/cleaningPreferences";
 import { getErrorMessage } from "@/utils/errors";
 import { formatNumber, stringifyValue } from "@/utils/format";
-
-const OUTPUT_FORMAT_OPTIONS = [
-  { label: "Parquet", value: "parquet" },
-  { label: "CSV", value: "csv" },
-  { label: "Excel (.xlsx)", value: "xlsx" },
-  { label: "JSON", value: "json" },
-  { label: "Markdown (RAG 推荐)", value: "md" },
-  { label: "文本 (逐行)", value: "txt" },
-];
-
-const WORKFLOW_OPTIONS = [
-  { label: "default_clean_flow", value: "default_clean_flow" },
-  { label: "ocr_clean_flow (图片OCR清洗)", value: "ocr_clean_flow" },
-];
-
-const SANITIZER_OPTIONS = [
-  { label: "不脱敏 (保留原始值)", value: "none" },
-  { label: "保留后4位 (****1234)", value: "last4" },
-  { label: "哈希化 (SHA256)", value: "hash" },
-  { label: "令牌化 (可逆)", value: "tokenize" },
-  { label: "完全替换 [REDACTED]", value: "redact" },
-];
+import { WORKFLOW_OPTIONS } from "@/utils/workflow";
 
 const INITIAL_MESSAGE: CleaningConversationMessage = {
   role: "assistant",
@@ -78,14 +62,15 @@ const INITIAL_MESSAGE: CleaningConversationMessage = {
 };
 
 export function UploadPreviewPage() {
+  const [initialPreferences] = useState(readCleaningPreferences);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [messages, setMessages] = useState<CleaningConversationMessage[]>([INITIAL_MESSAGE]);
   const [draft, setDraft] = useState("");
-  const [workflowName, setWorkflowName] = useState("default_clean_flow");
-  const [outputFormat, setOutputFormat] = useState("parquet");
+  const [workflowName, setWorkflowName] = useState(initialPreferences.workflowName);
+  const [outputFormat, setOutputFormat] = useState(initialPreferences.outputFormat);
   const outputFormatRef = useRef(outputFormat);
   outputFormatRef.current = outputFormat;
-  const [sanitizerStrategy, setSanitizerStrategy] = useState("none");
+  const [sanitizerStrategy, setSanitizerStrategy] = useState(initialPreferences.sanitizerStrategy);
   const [planResponse, setPlanResponse] = useState<CleaningPlanResponse | null>(null);
   const [assistantPlan, setAssistantPlan] = useState<CleaningPlan | null>(null);
   const [previewData, setPreviewData] = useState<UploadPreviewRead | null>(null);
@@ -212,6 +197,10 @@ export function UploadPreviewPage() {
       }
       acc[key] = {
         status: String(item.status || (item.error ? "failed" : "success")),
+        statusLabel:
+          typeof item.status_label === "string"
+            ? item.status_label
+            : undefined,
         hint: typeof item.summary === "string" ? item.summary : undefined
       };
       return acc;
@@ -369,7 +358,7 @@ export function UploadPreviewPage() {
                     style={{ width: "100%", marginTop: 8 }}
                     value={outputFormat}
                     onChange={setOutputFormat}
-                    options={OUTPUT_FORMAT_OPTIONS}
+                    options={CLEANING_OUTPUT_FORMAT_OPTIONS}
                   />
                 </Col>
                 <Col xs={24} md={8}>
@@ -378,7 +367,7 @@ export function UploadPreviewPage() {
                     style={{ width: "100%", marginTop: 8 }}
                     value={sanitizerStrategy}
                     onChange={setSanitizerStrategy}
-                    options={SANITIZER_OPTIONS}
+                    options={CLEANING_SANITIZER_OPTIONS}
                   />
                 </Col>
               </Row>

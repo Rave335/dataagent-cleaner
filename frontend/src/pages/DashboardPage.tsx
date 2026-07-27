@@ -15,6 +15,7 @@ import { listRules } from "@/services/api/rules";
 import type { CleaningTaskSummary } from "@/types/api";
 import { formatDateTime, formatNumber, formatPercent } from "@/utils/format";
 import { getErrorMessage } from "@/utils/errors";
+import { getWorkflowLabel } from "@/utils/workflow";
 
 const recentTaskColumns: ColumnsType<CleaningTaskSummary> = [
   {
@@ -27,12 +28,13 @@ const recentTaskColumns: ColumnsType<CleaningTaskSummary> = [
     title: "工作流",
     dataIndex: "workflow_name",
     key: "workflow_name",
+    render: (value: string) => getWorkflowLabel(value),
   },
   {
     title: "状态",
     dataIndex: "status",
     key: "status",
-    render: (value: string) => <TaskStatusTag status={value} />,
+    render: (_value: string, record) => <TaskStatusTag status={record.status} label={record.status_label} />,
   },
   {
     title: "质量分",

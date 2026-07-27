@@ -11,13 +11,18 @@ services:
     restart: unless-stopped
     mem_limit: 1536m
     memswap_limit: 2560m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     env_file:
       - ../.env.server
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dataclean}:${POSTGRES_PASSWORD:-dataclean123}@postgres:5432/${POSTGRES_DB:-dataclean}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      REDIS_URL: redis://:RdXk9pLm2nQw5vJhFc8a@redis:6379/0
+      CELERY_BROKER_URL: redis://:RdXk9pLm2nQw5vJhFc8a@redis:6379/1
+      CELERY_RESULT_BACKEND: redis://:RdXk9pLm2nQw5vJhFc8a@redis:6379/2
       NEO4J_URI: bolt://neo4j:7687
       CHROMA_HOST: chroma
       CHROMA_PORT: 8000
@@ -26,8 +31,7 @@ services:
       CLEANING_OUTPUT_DIR: /app/runtime/outputs
       CLEANING_PREVIEW_DIR: /app/runtime/previews
       EASYOCR_MODULE_PATH: /root/.EasyOCR/model
-    ports:
-      - "8000:8000"
+    # no external ports — only nginx exposes 80
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,6 +63,11 @@ services:
     container_name: dataagent-nginx
     restart: unless-stopped
     mem_limit: 32m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "80:80"
     depends_on:
@@ -75,13 +84,18 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     memswap_limit: 1024m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     env_file:
       - ../.env.server
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dataclean}:${POSTGRES_PASSWORD:-dataclean123}@postgres:5432/${POSTGRES_DB:-dataclean}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      REDIS_URL: redis://:RdXk9pLm2nQw5vJhFc8a@redis:6379/0
+      CELERY_BROKER_URL: redis://:RdXk9pLm2nQw5vJhFc8a@redis:6379/1
+      CELERY_RESULT_BACKEND: redis://:RdXk9pLm2nQw5vJhFc8a@redis:6379/2
       NEO4J_URI: bolt://neo4j:7687
       CHROMA_HOST: chroma
       CHROMA_PORT: 8000
@@ -112,8 +126,12 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     memswap_limit: 256m
-    ports:
-      - "5432:5432"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # no external port — internal docker network only
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dataclean}
       POSTGRES_USER: ${POSTGRES_USER:-dataclean}
@@ -146,19 +164,24 @@ services:
     restart: unless-stopped
     mem_limit: 64m
     memswap_limit: 128m
-    ports:
-      - "6379:6379"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # no external port — internal docker network only
     command: >
       redis-server
       --appendonly yes
       --appendfsync everysec
       --maxmemory 32mb
       --maxmemory-policy allkeys-lru
+      --requirepass RdXk9pLm2nQw5vJhFc8a
       --save ""
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-a", "RdXk9pLm2nQw5vJhFc8a", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -172,8 +195,12 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     memswap_limit: 512m
-    ports:
-      - "8001:8000"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # no external port — internal docker network only
     environment:
       ANONYMIZED_TELEMETRY: "FALSE"
       CHROMA_SERVER_AUTH_CREDENTIALS: ${CHROMA_AUTH_TOKEN:-chroma123}
@@ -196,9 +223,12 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     memswap_limit: 512m
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # no external port — internal docker network only
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
@@ -220,9 +250,12 @@ services:
     restart: unless-stopped
     mem_limit: 384m
     memswap_limit: 768m
-    ports:
-      - "7474:7474"
-      - "7687:7687"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # no external port — internal docker network only
     environment:
       NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-neo4j123}
       NEO4J_PLUGINS: '["apoc"]'

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.auth import AuthenticatedUser, require_permission
+from backend.api.auth import AuthenticatedUser, get_authenticated_user_id, require_permission
 from backend.api.dependencies import get_db_session, get_redis_client, is_redis_temporarily_unavailable
 from backend.core.graph_state import derive_node_states, read_node_progress
 from backend.data_engine.lake_io import LakeIO
@@ -32,10 +32,14 @@ async def task_monitor(
     db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("monitor:read")),
 ) -> ApiResponse:
-    del user
-    task = await get_cleaning_task(db, uuid.UUID(task_id))
+    owner_user_id = get_authenticated_user_id(user)
+    try:
+        task_uuid = uuid.UUID(task_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="任务不存在") from exc
+    task = await get_cleaning_task(db, task_uuid, owner_user_id=owner_user_id)
     if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(status_code=404, detail="任务不存在")
     task_payload = CleaningTaskRead.model_validate(task).model_dump()
 
     node_states = None
@@ -55,9 +59,15 @@ async def task_quality(
     db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("monitor:read")),
 ) -> ApiResponse:
-    del user
+    owner_user_id = get_authenticated_user_id(user)
+    try:
+        task_uuid = uuid.UUID(task_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="任务不存在") from exc
+    if await get_cleaning_task(db, task_uuid, owner_user_id=owner_user_id) is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
     result = await db.execute(
-        select(QualityReport).where(QualityReport.task_id == uuid.UUID(task_id)).order_by(QualityReport.created_at.desc())
+        select(QualityReport).where(QualityReport.task_id == task_uuid).order_by(QualityReport.created_at.desc())
     )
     reports = [QualityReportRead.model_validate(item) for item in result.scalars().all()]
     return ApiResponse(data={"task_id": task_id, "quality_reports": reports})
@@ -69,9 +79,15 @@ async def task_logs(
     db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("monitor:read")),
 ) -> ApiResponse:
-    del user
+    owner_user_id = get_authenticated_user_id(user)
+    try:
+        task_uuid = uuid.UUID(task_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="任务不存在") from exc
+    if await get_cleaning_task(db, task_uuid, owner_user_id=owner_user_id) is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
     result = await db.execute(
-        select(ExecutionLog).where(ExecutionLog.task_id == uuid.UUID(task_id)).order_by(ExecutionLog.created_at.asc())
+        select(ExecutionLog).where(ExecutionLog.task_id == task_uuid).order_by(ExecutionLog.created_at.asc())
     )
     logs = [ExecutionLogRead.model_validate(item) for item in result.scalars().all()]
     return ApiResponse(data={"task_id": task_id, "logs": logs})
@@ -80,9 +96,16 @@ async def task_logs(
 @router.get("/tasks/{task_id}/events", response_model=ApiResponse)
 async def task_events(
     task_id: str,
+    db: AsyncSession = Depends(get_db_session),
     user: AuthenticatedUser = Depends(require_permission("monitor:read")),
 ) -> ApiResponse:
-    del user
+    owner_user_id = get_authenticated_user_id(user)
+    try:
+        task_uuid = uuid.UUID(task_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="任务不存在") from exc
+    if await get_cleaning_task(db, task_uuid, owner_user_id=owner_user_id) is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
     if is_redis_temporarily_unavailable():
         return ApiResponse(data={"task_id": task_id, "events": []})
     redis_client = await get_redis_client()

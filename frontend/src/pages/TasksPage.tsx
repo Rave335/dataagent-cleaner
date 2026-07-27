@@ -12,14 +12,15 @@ import { DEFAULT_WORKFLOW_NODES } from "@/constants/workflow";
 import { deleteCleaningTask, listCleaningTasks } from "@/services/api/cleaning";
 import type { CleaningTaskSummary } from "@/types/api";
 import { formatDateTime, formatNumber, formatPercent, getTaskStatusMeta } from "@/utils/format";
+import { getWorkflowLabel, getWorkflowSearchText } from "@/utils/workflow";
 
 const NODE_LABELS: Record<string, string> = {
-  profiler: "画像",
-  rule_caller: "规则",
-  semantic_caller: "语义",
-  sanitizer: "脱敏",
-  validator: "校验",
-  evolver: "演化",
+  profiler: "画像Agent",
+  rule_caller: "规则Agent",
+  semantic_caller: "语义Agent",
+  sanitizer: "清洗Agent",
+  validator: "校验Agent",
+  evolver: "演化Agent",
 };
 
 const NODE_TITLES = Object.fromEntries(DEFAULT_WORKFLOW_NODES.map((item) => [item.key, item.title]));
@@ -34,11 +35,16 @@ const STATUS_COLOR: Record<string, string> = {
 
 const COMPLETED_NODE_STATUSES = new Set(["success", "completed", "skipped"]);
 const FAILED_NODE_STATUSES = new Set(["failed", "error"]);
+const ACTIVE_TASK_STATUSES = new Set(["pending", "running"]);
 
 type ProgressStatus = "normal" | "active" | "exception" | "success";
 
 function normalizeStatus(status?: string | null): string {
   return (status || "").trim().toLowerCase();
+}
+
+function isActiveTaskStatus(status?: string | null): boolean {
+  return ACTIVE_TASK_STATUSES.has(normalizeStatus(status));
 }
 
 function getNodeLabel(nodeKey: string): string {
@@ -129,9 +135,12 @@ export function TasksPage() {
       if (!data || data.length === 0) {
         return 10_000;
       }
-      const hasRunning = data.some((t: CleaningTaskSummary) => t.status === "running" || t.status === "pending");
+      const hasRunning = data.some((task: CleaningTaskSummary) => isActiveTaskStatus(task.status));
       return hasRunning ? 3_000 : 15_000;
     },
+    refetchIntervalInBackground: true,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     placeholderData: [],
   });
 
@@ -154,7 +163,7 @@ export function TasksPage() {
       const matchesKeyword =
         keyword.length === 0 ||
         task.id.toLowerCase().includes(keyword.toLowerCase()) ||
-        task.workflow_name.toLowerCase().includes(keyword.toLowerCase());
+        getWorkflowSearchText(task.workflow_name).toLowerCase().includes(keyword.toLowerCase());
       const matchesStatus = !statusFilter || task.status === statusFilter;
       return matchesKeyword && matchesStatus;
     });
@@ -171,12 +180,13 @@ export function TasksPage() {
       title: "工作流",
       dataIndex: "workflow_name",
       key: "workflow_name",
+      render: (value: string) => getWorkflowLabel(value),
     },
     {
       title: "状态",
       dataIndex: "status",
       key: "status",
-      render: (value: string) => <TaskStatusTag status={value} />,
+      render: (_value: string, record) => <TaskStatusTag status={record.status} label={record.status_label} />,
     },
     {
       title: "节点进度",
@@ -203,7 +213,8 @@ export function TasksPage() {
             {Object.entries(states).map(([node, info]) => {
               const label = getNodeLabel(node);
               const color = STATUS_COLOR[normalizeStatus(info.status)] || "default";
-              const tooltip = `${node}: ${info.status}${info.hint ? ` (${info.hint})` : ""}`;
+              const statusText = info.status_label || getTaskStatusMeta(info.status).label;
+              const tooltip = `${label}：${statusText}${info.hint ? `（${info.hint}）` : ""}`;
               return (
                 <Tooltip key={node} title={tooltip}>
                   <Tag color={color} style={{ fontSize: 11, padding: "0 4px", margin: 0, lineHeight: "18px" }}>

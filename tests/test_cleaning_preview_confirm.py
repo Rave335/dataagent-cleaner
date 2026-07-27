@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.agents.base import AgentContext
 from backend.agents.planning_agent import PlanningAgent
+from backend.api.routes import cleaning as cleaning_routes
 from backend.api.main import app
 from backend.common.security import create_access_token
 
@@ -20,6 +22,18 @@ def _admin_headers() -> dict[str, str]:
             "username": "admin",
             "role": "admin",
             "user_id": "00000000-0000-0000-0000-000000000001",
+        },
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _headers_for_user(username: str, user_id: str) -> dict[str, str]:
+    token = create_access_token(
+        f"{username}-sub",
+        extra_claims={
+            "username": username,
+            "role": "admin",
+            "user_id": user_id,
         },
     )
     return {"Authorization": f"Bearer {token}"}
@@ -40,7 +54,16 @@ def cleaning_runtime_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("ENABLE_REMOTE_RAG", "false")
 
 
-def test_preview_get_preview_and_confirm_flow(cleaning_runtime_dirs: None) -> None:
+def test_preview_get_preview_and_confirm_flow(
+    cleaning_runtime_dirs: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        cleaning_routes.run_cleaning_task,
+        "delay",
+        lambda **_: SimpleNamespace(id="mock-celery-task"),
+    )
+
     client = TestClient(app)
     files = {
         "file": (
@@ -57,6 +80,7 @@ def test_preview_get_preview_and_confirm_flow(cleaning_runtime_dirs: None) -> No
         headers=_admin_headers(),
     )
     assert preview_response.status_code == 200
+    assert preview_response.json()["message"] == "操作成功"
     preview_payload = preview_response.json()["data"]
     assert preview_payload["preview_id"]
     assert preview_payload["total_rows"] == 2
@@ -74,10 +98,52 @@ def test_preview_get_preview_and_confirm_flow(cleaning_runtime_dirs: None) -> No
         headers=_admin_headers(),
     )
     assert confirm_response.status_code == 200
+    assert confirm_response.json()["message"] == "操作成功"
     confirm_payload = confirm_response.json()["data"]
     assert confirm_payload["status"] == "pending"
+    assert confirm_payload["status_label"] == "待执行"
     assert confirm_payload["persistence_mode"] in {"database", "ephemeral"}
     assert confirm_payload["output_format"] == "parquet"
+
+
+def test_preview_records_are_hidden_from_other_users(
+    cleaning_runtime_dirs: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        cleaning_routes.run_cleaning_task,
+        "delay",
+        lambda **_: SimpleNamespace(id="mock-celery-task"),
+    )
+    owner_headers = _headers_for_user(
+        "owner",
+        "00000000-0000-0000-0000-000000000011",
+    )
+    other_headers = _headers_for_user(
+        "other",
+        "00000000-0000-0000-0000-000000000022",
+    )
+    client = TestClient(app)
+    preview_response = client.post(
+        "/cleaning/preview",
+        data={"workflow_name": "default_clean_flow"},
+        files={"file": ("tenant.csv", b"name\nAlice\n", "text/csv")},
+        headers=owner_headers,
+    )
+    assert preview_response.status_code == 200
+    preview_id = preview_response.json()["data"]["preview_id"]
+
+    other_preview = client.get(
+        f"/cleaning/preview/{preview_id}",
+        headers=other_headers,
+    )
+    assert other_preview.status_code == 404
+
+    other_confirm = client.post(
+        f"/cleaning/confirm/{preview_id}",
+        headers=other_headers,
+    )
+    assert other_confirm.status_code == 404
 
 
 def test_cleaning_plan_endpoint_returns_assistant_plan(cleaning_runtime_dirs: None) -> None:
@@ -102,6 +168,7 @@ def test_cleaning_plan_endpoint_returns_assistant_plan(cleaning_runtime_dirs: No
     )
 
     assert response.status_code == 200
+    assert response.json()["message"] == "操作成功"
     payload = response.json()["data"]
     assert payload["plan"]["workflow_name"] == "default_clean_flow"
     assert payload["plan"]["output_format"] == "csv"

@@ -21,9 +21,13 @@ FILES=(
     "backend/data_engine/text_serializer.py"
     "backend/data_engine/image_ocr_processor.py"
     "backend/api/routes/cleaning.py"
+    "backend/api/routes/data_sources.py"
     "backend/api/main.py"
+    "backend/api/auth.py"
     "backend/tasks/cleaning_tasks.py"
     "backend/agents/ocr_agent.py"
+    "backend/models/db_models.py"
+    "backend/models/service.py"
     "pyproject.toml"
 )
 

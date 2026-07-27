@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 from collections.abc import Iterable
 from datetime import date, datetime, time
 from typing import Any
@@ -60,90 +61,172 @@ class GraphStore:
         for statement in statements:
             self.run(statement)
 
-    def upsert_rule(self, rule_id: str, name: str, rule_type: str, definition: dict[str, Any]) -> None:
+    def upsert_rule(
+        self,
+        *,
+        owner_user_id: str,
+        rule_id: str,
+        name: str,
+        rule_type: str,
+        definition: dict[str, Any],
+    ) -> None:
+        owner = self._normalize_owner_user_id(owner_user_id)
         self.run(
             """
             MERGE (r:Rule {id: $id})
-            SET r.name = $name,
+            SET r.owner_user_id = $owner_user_id,
+                r.name = $name,
                 r.type = $type,
                 r.definition = $definition,
                 r.updated_at = datetime()
             """,
-            {"id": rule_id, "name": name, "type": rule_type, "definition": definition},
+            {
+                "id": self._scoped_id(owner, rule_id),
+                "owner_user_id": owner,
+                "name": name,
+                "type": rule_type,
+                "definition": definition,
+            },
         )
 
-    def upsert_field(self, field_id: str, dataset: str, name: str, semantic_type: str | None = None) -> None:
+    def upsert_field(
+        self,
+        *,
+        owner_user_id: str,
+        field_id: str,
+        dataset: str,
+        name: str,
+        semantic_type: str | None = None,
+    ) -> None:
+        owner = self._normalize_owner_user_id(owner_user_id)
         self.run(
             """
-            MERGE (d:Dataset {id: $dataset})
-            SET d.name = $dataset
+            MERGE (d:Dataset {id: $dataset_id})
+            SET d.owner_user_id = $owner_user_id,
+                d.name = $dataset
             MERGE (f:Field {id: $field_id})
-            SET f.name = $name,
+            SET f.owner_user_id = $owner_user_id,
+                f.name = $name,
                 f.semantic_type = $semantic_type,
                 f.updated_at = datetime()
             MERGE (d)-[:HAS_FIELD]->(f)
             """,
-            {"field_id": field_id, "dataset": dataset, "name": name, "semantic_type": semantic_type},
+            {
+                "owner_user_id": owner,
+                "dataset_id": self._scoped_id(owner, dataset),
+                "field_id": self._scoped_id(owner, field_id),
+                "dataset": dataset,
+                "name": name,
+                "semantic_type": semantic_type,
+            },
         )
 
-    def link_rule_to_field(self, rule_id: str, field_id: str, relation: str = "APPLIES_TO") -> None:
+    def link_rule_to_field(
+        self,
+        *,
+        owner_user_id: str,
+        rule_id: str,
+        field_id: str,
+        relation: str = "APPLIES_TO",
+    ) -> None:
         if not relation.isidentifier():
             raise ValueError("Neo4j relation type must be an identifier.")
+        owner = self._normalize_owner_user_id(owner_user_id)
         self.run(
             f"""
-            MATCH (r:Rule {{id: $rule_id}})
-            MATCH (f:Field {{id: $field_id}})
+            MATCH (r:Rule {{id: $rule_id, owner_user_id: $owner_user_id}})
+            MATCH (f:Field {{id: $field_id, owner_user_id: $owner_user_id}})
             MERGE (r)-[:{relation}]->(f)
             """,
-            {"rule_id": rule_id, "field_id": field_id},
+            {
+                "owner_user_id": owner,
+                "rule_id": self._scoped_id(owner, rule_id),
+                "field_id": self._scoped_id(owner, field_id),
+            },
         )
 
     def record_cleaning_case(
         self,
+        *,
+        owner_user_id: str,
         case_id: str,
         task_id: str,
         summary: str,
         fields: Iterable[str] | None = None,
         rules: Iterable[str] | None = None,
     ) -> None:
+        owner = self._normalize_owner_user_id(owner_user_id)
+        scoped_case_id = self._scoped_id(owner, case_id)
         self.run(
             """
             MERGE (c:CleaningCase {id: $case_id})
-            SET c.task_id = $task_id,
+            SET c.owner_user_id = $owner_user_id,
+                c.task_id = $task_id,
                 c.summary = $summary,
                 c.updated_at = datetime()
             """,
-            {"case_id": case_id, "task_id": task_id, "summary": summary},
+            {
+                "case_id": scoped_case_id,
+                "owner_user_id": owner,
+                "task_id": task_id,
+                "summary": summary,
+            },
         )
         for field_id in fields or []:
             self.run(
                 """
-                MATCH (c:CleaningCase {id: $case_id})
-                MATCH (f:Field {id: $field_id})
+                MATCH (c:CleaningCase {id: $case_id, owner_user_id: $owner_user_id})
+                MATCH (f:Field {id: $field_id, owner_user_id: $owner_user_id})
                 MERGE (c)-[:TOUCHED_FIELD]->(f)
                 """,
-                {"case_id": case_id, "field_id": field_id},
+                {
+                    "case_id": scoped_case_id,
+                    "field_id": self._scoped_id(owner, field_id),
+                    "owner_user_id": owner,
+                },
             )
         for rule_id in rules or []:
             self.run(
                 """
-                MATCH (c:CleaningCase {id: $case_id})
-                MATCH (r:Rule {id: $rule_id})
+                MATCH (c:CleaningCase {id: $case_id, owner_user_id: $owner_user_id})
+                MATCH (r:Rule {id: $rule_id, owner_user_id: $owner_user_id})
                 MERGE (c)-[:USED_RULE]->(r)
                 """,
-                {"case_id": case_id, "rule_id": rule_id},
+                {
+                    "case_id": scoped_case_id,
+                    "rule_id": self._scoped_id(owner, rule_id),
+                    "owner_user_id": owner,
+                },
             )
 
-    def search_context(self, keyword: str, limit: int = 10) -> list[dict[str, Any]]:
+    def search_context(
+        self,
+        keyword: str,
+        *,
+        owner_user_id: str,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        owner = self._normalize_owner_user_id(owner_user_id)
         return self.run(
             """
-            MATCH (n)
+            MATCH (n {owner_user_id: $owner_user_id})
             WHERE any(value IN [n.name, n.summary, n.type] WHERE value IS NOT NULL AND toLower(value) CONTAINS toLower($keyword))
             RETURN labels(n) AS labels, properties(n) AS properties
             LIMIT $limit
             """,
-            {"keyword": keyword, "limit": limit},
+            {"owner_user_id": owner, "keyword": keyword, "limit": limit},
         )
+
+    @staticmethod
+    def _normalize_owner_user_id(owner_user_id: str) -> str:
+        try:
+            return str(uuid.UUID(str(owner_user_id)))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("owner_user_id must be a valid UUID") from exc
+
+    @staticmethod
+    def _scoped_id(owner_user_id: str, resource_id: str) -> str:
+        return f"{owner_user_id}:{resource_id}"
 
 
 def _serialize_neo4j_value(value: Any) -> Any:

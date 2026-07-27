@@ -121,7 +121,7 @@ export function ConsoleLayout() {
           style={{ borderRight: "1px solid #e5e7eb" }}
         >
           <div className="app-brand">
-            <div className="app-brand-mark">DA</div>
+            <img className="app-brand-mark" src="/brand-logo.png" alt="DataAgent Logo" />
             {!collapsed ? (
               <div className="app-brand-copy">
                 <Typography.Title level={5} style={{ margin: 0 }}>

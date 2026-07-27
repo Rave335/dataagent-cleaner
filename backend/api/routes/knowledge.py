@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from backend.api.auth import AuthenticatedUser, get_current_user
+from backend.api.auth import AuthenticatedUser, get_authenticated_user_id, get_current_user
 from backend.common.logger import get_logger
 from backend.knowledge.graph_rag import GraphRAG
 from backend.knowledge.graph_store import GraphStore
@@ -72,6 +72,7 @@ async def search_knowledge(
     limit: int = Query(5, ge=1, le=20),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    owner_user_id = str(get_authenticated_user_id(user))
     services = await _check_services()
     degraded = services["neo4j"] == "error" and services["chroma"] == "error"
 
@@ -94,7 +95,7 @@ async def search_knowledge(
     rag = GraphRAG()
     try:
         result = await asyncio.wait_for(
-            asyncio.to_thread(rag.retrieve, query=q, limit=limit),
+            asyncio.to_thread(rag.retrieve, query=q, owner_user_id=owner_user_id, limit=limit),
             timeout=DEPENDENCY_TIMEOUT_SECONDS * 4,
         )
     except Exception as exc:
@@ -136,11 +137,17 @@ async def list_graph_fields(
     limit: int = Query(20, ge=1, le=100),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    owner_user_id = str(get_authenticated_user_id(user))
     store = GraphStore()
     if keyword.strip():
         try:
             results = await asyncio.wait_for(
-                asyncio.to_thread(store.search_context, keyword, limit),
+                asyncio.to_thread(
+                    store.search_context,
+                    keyword,
+                    owner_user_id=owner_user_id,
+                    limit=limit,
+                ),
                 timeout=DEPENDENCY_TIMEOUT_SECONDS,
             )
         except Exception as exc:
@@ -151,8 +158,12 @@ async def list_graph_fields(
 
     return await _safe_graph_query(
         store,
-        "MATCH (d:Dataset)-[:HAS_FIELD]->(f:Field) RETURN labels(f) AS labels, properties(f) AS properties LIMIT $limit",
-        {"limit": limit},
+        """
+        MATCH (d:Dataset {owner_user_id: $owner_user_id})-[:HAS_FIELD]->(f:Field {owner_user_id: $owner_user_id})
+        RETURN labels(f) AS labels, properties(f) AS properties
+        LIMIT $limit
+        """,
+        {"owner_user_id": owner_user_id, "limit": limit},
     )
 
 
@@ -162,11 +173,17 @@ async def list_graph_rules(
     limit: int = Query(20, ge=1, le=100),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    owner_user_id = str(get_authenticated_user_id(user))
     store = GraphStore()
     if keyword.strip():
         try:
             results = await asyncio.wait_for(
-                asyncio.to_thread(store.search_context, keyword, limit),
+                asyncio.to_thread(
+                    store.search_context,
+                    keyword,
+                    owner_user_id=owner_user_id,
+                    limit=limit,
+                ),
                 timeout=DEPENDENCY_TIMEOUT_SECONDS,
             )
         except Exception as exc:
@@ -177,8 +194,12 @@ async def list_graph_rules(
 
     return await _safe_graph_query(
         store,
-        "MATCH (r:Rule) RETURN labels(r) AS labels, properties(r) AS properties LIMIT $limit",
-        {"limit": limit},
+        """
+        MATCH (r:Rule {owner_user_id: $owner_user_id})
+        RETURN labels(r) AS labels, properties(r) AS properties
+        LIMIT $limit
+        """,
+        {"owner_user_id": owner_user_id, "limit": limit},
     )
 
 
@@ -188,11 +209,17 @@ async def list_graph_cases(
     limit: int = Query(20, ge=1, le=100),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    owner_user_id = str(get_authenticated_user_id(user))
     store = GraphStore()
     if keyword.strip():
         try:
             results = await asyncio.wait_for(
-                asyncio.to_thread(store.search_context, keyword, limit),
+                asyncio.to_thread(
+                    store.search_context,
+                    keyword,
+                    owner_user_id=owner_user_id,
+                    limit=limit,
+                ),
                 timeout=DEPENDENCY_TIMEOUT_SECONDS,
             )
         except Exception as exc:
@@ -203,8 +230,12 @@ async def list_graph_cases(
 
     return await _safe_graph_query(
         store,
-        "MATCH (c:CleaningCase) RETURN labels(c) AS labels, properties(c) AS properties LIMIT $limit",
-        {"limit": limit},
+        """
+        MATCH (c:CleaningCase {owner_user_id: $owner_user_id})
+        RETURN labels(c) AS labels, properties(c) AS properties
+        LIMIT $limit
+        """,
+        {"owner_user_id": owner_user_id, "limit": limit},
     )
 
 
@@ -213,18 +244,19 @@ async def get_field_lineage(
     field_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    owner_user_id = str(get_authenticated_user_id(user))
     store = GraphStore()
     return await _safe_graph_query(
         store,
         """
-        MATCH (f:Field {id: $field_id})
-        OPTIONAL MATCH (f)<-[:APPLIES_TO]-(r:Rule)
-        OPTIONAL MATCH (f)<-[:TOUCHED_FIELD]-(c:CleaningCase)
-        OPTIONAL MATCH (d:Dataset)-[:HAS_FIELD]->(f)
+        MATCH (f:Field {id: $field_id, owner_user_id: $owner_user_id})
+        OPTIONAL MATCH (f)<-[:APPLIES_TO]-(r:Rule {owner_user_id: $owner_user_id})
+        OPTIONAL MATCH (f)<-[:TOUCHED_FIELD]-(c:CleaningCase {owner_user_id: $owner_user_id})
+        OPTIONAL MATCH (d:Dataset {owner_user_id: $owner_user_id})-[:HAS_FIELD]->(f)
         RETURN properties(f) AS field,
                collect(DISTINCT properties(r)) AS rules,
                collect(DISTINCT properties(c)) AS cases,
                collect(DISTINCT properties(d)) AS datasets
         """,
-        {"field_id": field_id},
+        {"field_id": field_id, "owner_user_id": owner_user_id},
     )

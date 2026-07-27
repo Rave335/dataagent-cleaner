@@ -7,9 +7,12 @@ from typing import Any, TypedDict
 
 import pandas as pd
 
+from backend.common.status_labels import get_status_label
+
 
 class CleaningGraphState(TypedDict, total=False):
     task_id: str
+    owner_user_id: str | None
     dataset_id: str | None
     workflow_name: str | None
     input_path: str | None
@@ -39,9 +42,11 @@ def initial_state(
     workflow_name: str | None = "default_clean_flow",
     dataset_id: str | None = None,
     confirmed_rules: list[dict[str, Any]] | None = None,
+    owner_user_id: str | None = None,
 ) -> CleaningGraphState:
     return {
         "task_id": task_id,
+        "owner_user_id": owner_user_id,
         "dataset_id": dataset_id,
         "workflow_name": workflow_name,
         "input_path": input_path,
@@ -91,9 +96,10 @@ def derive_node_states(node_history: list[dict[str, Any]] | None) -> dict[str, d
         if duration not in (None, ""):
             hint = f"{duration}ms"
         elif details.get("skipped"):
-            hint = "skipped"
+            hint = "已跳过"
         nodes[node_name] = {
             "status": str(entry.get("status", "unknown")),
+            "status_label": get_status_label(entry.get("status")),
             "hint": hint,
             "duration_ms": duration if isinstance(duration, int | float) else None,
         }
@@ -118,7 +124,12 @@ async def read_node_progress(task_id: str) -> dict[str, dict[str, Any]] | None:
         redis_client = await get_redis_client()
         raw = await redis_client.get(node_progress_key(task_id))
         if raw:
-            return json.loads(raw)
+            nodes = json.loads(raw)
+            if isinstance(nodes, dict):
+                for state in nodes.values():
+                    if isinstance(state, dict):
+                        state["status_label"] = get_status_label(state.get("status"))
+            return nodes
     except Exception:
         pass
     return None

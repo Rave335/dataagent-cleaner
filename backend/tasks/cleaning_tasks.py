@@ -17,11 +17,18 @@ from celery import chord
 
 from backend.api.dependencies import AsyncSessionLocal, get_redis_client
 from backend.common.logger import get_logger
+from backend.common.status_labels import get_status_label
 from backend.core import CleaningOrchestrator
 from backend.core.meta_agent import MetaAgent
 from backend.data_engine import PandasProcessor
 from backend.models.db_models import DataSourceType, TaskStatus
-from backend.models.service import create_data_source, create_quality_report, get_data_source, update_cleaning_task_status
+from backend.models.service import (
+    create_data_source,
+    create_quality_report,
+    get_cleaning_task,
+    get_data_source,
+    update_cleaning_task_status,
+)
 from backend.tasks.celery_app import celery_app
 
 logger = get_logger("tasks.cleaning_tasks")
@@ -85,17 +92,37 @@ async def run_cleaning_workflow(
     output_format: str | None = None,
     sanitizer_strategy: str | None = None,
     confirmed_rules: list[dict[str, Any]] | None = None,
+    owner_user_id: str | None = None,
 ) -> dict[str, Any]:
     persistence_errors: list[str] = []
     try:
         uuid_task_id = uuid.UUID(task_id)
     except ValueError:
         uuid_task_id = None
+    try:
+        owner_uuid = uuid.UUID(owner_user_id) if owner_user_id else None
+    except (TypeError, ValueError) as exc:
+        raise ValueError("owner_user_id must be a valid UUID") from exc
+
+    if persist_state and owner_uuid is None:
+        if uuid_task_id is None:
+            raise ValueError("owner_user_id is required when persisting a cleaning task")
+        async with AsyncSessionLocal() as session:
+            task = await get_cleaning_task(session, uuid_task_id)
+            if task is None or task.owner_user_id is None:
+                raise ValueError("persisted cleaning task does not have an owner")
+            owner_uuid = task.owner_user_id
+            owner_user_id = str(owner_uuid)
 
     if persist_state and uuid_task_id is not None:
         try:
             async with AsyncSessionLocal() as session:
-                await update_cleaning_task_status(session, task_id=uuid_task_id, status=TaskStatus.RUNNING)
+                await update_cleaning_task_status(
+                    session,
+                    task_id=uuid_task_id,
+                    owner_user_id=owner_uuid,
+                    status=TaskStatus.RUNNING,
+                )
         except Exception as exc:
             message = f"Task RUNNING persistence failed for {task_id}: {exc}"
             persistence_errors.append(message)
@@ -114,6 +141,7 @@ async def run_cleaning_workflow(
     final_output_path = output_path or _default_output_path(task_id, normalized_output_format)
     state = await orchestrator.run(
         task_id=task_id,
+        owner_user_id=owner_user_id,
         dataframe=dataframe,
         input_path=input_path,
         output_path=final_output_path,
@@ -166,6 +194,7 @@ async def run_cleaning_workflow(
                         output_source_type = DataSourceType.EXCEL
                     output_source = await create_data_source(
                         session,
+                        owner_user_id=owner_uuid,
                         name=f"cleaned:{task_id}",
                         source_type=output_source_type,
                         connection_info={
@@ -182,6 +211,7 @@ async def run_cleaning_workflow(
                 await update_cleaning_task_status(
                     session,
                     task_id=uuid_task_id,
+                    owner_user_id=owner_uuid,
                     status=status,
                     total_rows=len(original_df) if isinstance(original_df, pd.DataFrame) else None,
                     cleaned_rows=len(cleaned_df) if isinstance(cleaned_df, pd.DataFrame) else None,
@@ -208,7 +238,13 @@ async def run_cleaning_workflow(
         "row_count": len(cleaned_df) if isinstance(cleaned_df, pd.DataFrame) else None,
         "quality_report": quality_report,
         "evolver_result": state.get("evolver_result", {}),
-        "node_history": state.get("node_history", []),
+        "node_history": [
+            {
+                **entry,
+                "status_label": get_status_label(entry.get("status")),
+            }
+            for entry in state.get("node_history", [])
+        ],
         "errors": state.get("errors", []),
         "persistence_errors": persistence_errors,
         "persist_state": persist_state,
@@ -235,6 +271,7 @@ def run_cleaning_task(
     output_format: str | None = None,
     sanitizer_strategy: str | None = None,
     confirmed_rules: list[dict[str, Any]] | None = None,
+    owner_user_id: str | None = None,
 ) -> dict[str, Any]:
     resolved_task_id = task_id or str(uuid.uuid4())
     resolved_output_path = output_path or _default_output_path(resolved_task_id, output_format)
@@ -264,6 +301,7 @@ def run_cleaning_task(
 
             return run_chunked_cleaning(
                 task_id=resolved_task_id,
+                owner_user_id=owner_user_id,
                 input_path=input_path,
                 output_path=resolved_output_path,
                 file_type=file_type_resolved,
@@ -278,6 +316,7 @@ def run_cleaning_task(
     return asyncio.run(
         run_cleaning_workflow(
             task_id=resolved_task_id,
+            owner_user_id=owner_user_id,
             input_path=input_path,
             output_path=resolved_output_path,
             file_type=file_type_resolved,
@@ -325,6 +364,7 @@ def process_single_chunk(
     output_dir: str,
     sanitizer_strategy: str | None = None,
     confirmed_rules: list[dict[str, Any]] | None = None,
+    owner_user_id: str | None = None,
 ) -> dict[str, Any]:
     chunk_task_id = f"{parent_task_id}_chunk_{chunk_index}"
     chunk_output_path = str(Path(output_dir) / f"chunk_{chunk_index}.parquet")
@@ -336,6 +376,7 @@ def process_single_chunk(
     result = asyncio.run(
         run_cleaning_workflow(
             task_id=chunk_task_id,
+            owner_user_id=owner_user_id,
             dataframe=chunk_df,
             output_path=chunk_output_path,
             file_type="parquet",
@@ -371,6 +412,7 @@ def merge_cleaned_chunks(
     output_format: str,
     workflow_name: str,
     dedup_subset: list[str] | None = None,
+    owner_user_id: str | None = None,
 ) -> dict[str, Any]:
     sorted_results = sorted(
         [r for r in results if isinstance(r, dict)],
@@ -381,21 +423,31 @@ def merge_cleaned_chunks(
     total_errors = sum(int(r.get("errors", 0)) for r in sorted_results)
 
     if ext == "md":
-        return _merge_markdown_chunks(sorted_results, final_path, parent_task_id, total_errors, workflow_name)
+        return _merge_markdown_chunks(sorted_results, final_path, parent_task_id, owner_user_id, total_errors, workflow_name)
     elif ext == "txt":
-        return _merge_text_chunks(sorted_results, final_path, parent_task_id, total_errors, workflow_name)
+        return _merge_text_chunks(sorted_results, final_path, parent_task_id, owner_user_id, total_errors, workflow_name)
     elif ext == "csv":
-        return _merge_csv_chunks_streaming(sorted_results, final_path, parent_task_id, total_errors, workflow_name)
+        return _merge_csv_chunks_streaming(sorted_results, final_path, parent_task_id, owner_user_id, total_errors, workflow_name)
     elif ext == "parquet":
-        return _merge_parquet_chunks_streaming(sorted_results, final_path, parent_task_id, total_errors, workflow_name)
+        return _merge_parquet_chunks_streaming(sorted_results, final_path, parent_task_id, owner_user_id, total_errors, workflow_name)
     else:
-        return _merge_generic_chunks(sorted_results, final_path, ext, parent_task_id, total_errors, workflow_name, dedup_subset=dedup_subset)
+        return _merge_generic_chunks(
+            sorted_results,
+            final_path,
+            ext,
+            parent_task_id,
+            owner_user_id,
+            total_errors,
+            workflow_name,
+            dedup_subset=dedup_subset,
+        )
 
 
 def _merge_markdown_chunks(
     sorted_results: list[dict[str, Any]],
     final_path: Path,
     parent_task_id: str,
+    owner_user_id: str,
     total_errors: int,
     workflow_name: str,
 ) -> dict[str, Any]:
@@ -413,7 +465,7 @@ def _merge_markdown_chunks(
                 out.write(f"<!-- 分块 {i + 1}/{len(sorted_results)} 行数: {chunk_rows} -->\n")
                 out.write(content)
                 out.write("\n")
-    _finalize_merge(parent_task_id, str(final_path), total_rows, total_errors, len(sorted_results), workflow_name)
+    _finalize_merge(parent_task_id, owner_user_id, str(final_path), total_rows, total_errors, len(sorted_results), workflow_name)
     return {
         "task_id": parent_task_id,
         "output_path": str(final_path),
@@ -426,6 +478,7 @@ def _merge_text_chunks(
     sorted_results: list[dict[str, Any]],
     final_path: Path,
     parent_task_id: str,
+    owner_user_id: str,
     total_errors: int,
     workflow_name: str,
 ) -> dict[str, Any]:
@@ -440,7 +493,7 @@ def _merge_text_chunks(
                 content = Path(chunk_path).read_text(encoding="utf-8")
                 out.write(content)
                 out.write("\n")
-    _finalize_merge(parent_task_id, str(final_path), total_rows, total_errors, len(sorted_results), workflow_name)
+    _finalize_merge(parent_task_id, owner_user_id, str(final_path), total_rows, total_errors, len(sorted_results), workflow_name)
     return {
         "task_id": parent_task_id,
         "output_path": str(final_path),
@@ -453,6 +506,7 @@ def _merge_csv_chunks_streaming(
     sorted_results: list[dict[str, Any]],
     final_path: Path,
     parent_task_id: str,
+    owner_user_id: str,
     total_errors: int,
     workflow_name: str,
 ) -> dict[str, Any]:
@@ -475,7 +529,7 @@ def _merge_csv_chunks_streaming(
                 for row in reader:
                     writer.writerow(row)
                     total_rows += 1
-    _finalize_merge(parent_task_id, str(final_path), total_rows, total_errors, len(sorted_results), workflow_name)
+    _finalize_merge(parent_task_id, owner_user_id, str(final_path), total_rows, total_errors, len(sorted_results), workflow_name)
     return {"task_id": parent_task_id, "output_path": str(final_path), "row_count": total_rows}
 
 
@@ -483,6 +537,7 @@ def _merge_parquet_chunks_streaming(
     sorted_results: list[dict[str, Any]],
     final_path: Path,
     parent_task_id: str,
+    owner_user_id: str,
     total_errors: int,
     workflow_name: str,
 ) -> dict[str, Any]:
@@ -500,7 +555,7 @@ def _merge_parquet_chunks_streaming(
         merged_table = pa.concat_tables(tables)
         final_path.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(merged_table, str(final_path))
-    _finalize_merge(parent_task_id, str(final_path), total_rows, total_errors, len(sorted_results), workflow_name)
+    _finalize_merge(parent_task_id, owner_user_id, str(final_path), total_rows, total_errors, len(sorted_results), workflow_name)
     return {"task_id": parent_task_id, "output_path": str(final_path), "row_count": total_rows}
 
 
@@ -509,6 +564,7 @@ def _merge_generic_chunks(
     final_path: Path,
     ext: str,
     parent_task_id: str,
+    owner_user_id: str,
     total_errors: int,
     workflow_name: str,
     dedup_subset: list[str] | None = None,
@@ -531,7 +587,7 @@ def _merge_generic_chunks(
         logger.info("Cross-chunk dedup: %d -> %d rows (removed %d duplicates)", before, len(merged), before - len(merged))
 
     written = str(PandasProcessor().write_file(merged, final_path, ext))
-    _finalize_merge(parent_task_id, written, len(merged), total_errors, len(sorted_results), workflow_name)
+    _finalize_merge(parent_task_id, owner_user_id, written, len(merged), total_errors, len(sorted_results), workflow_name)
     return {
         "output_path": written,
         "row_count": len(merged),
@@ -541,6 +597,7 @@ def _merge_generic_chunks(
 
 def _finalize_merge(
     parent_task_id: str,
+    owner_user_id: str,
     output_path: str,
     total_rows: int,
     total_errors: int,
@@ -549,11 +606,19 @@ def _finalize_merge(
 ) -> None:
     try:
         uuid_task_id = uuid.UUID(parent_task_id)
-    except ValueError:
+        owner_uuid = uuid.UUID(owner_user_id) if owner_user_id else None
+    except (TypeError, ValueError):
         return
 
     async def _finalize() -> None:
         async with AsyncSessionLocal() as session:
+            resolved_owner_user_id = owner_uuid
+            if resolved_owner_user_id is None:
+                task = await get_cleaning_task(session, uuid_task_id)
+                if task is None or task.owner_user_id is None:
+                    logger.warning("Skipping legacy chunk finalization without a task owner: %s", parent_task_id)
+                    return
+                resolved_owner_user_id = task.owner_user_id
             status = TaskStatus.SUCCESS if total_errors == 0 else TaskStatus.FAILED
             agent_topology = {
                 "mode": "chunked",
@@ -566,6 +631,7 @@ def _finalize_merge(
             await update_cleaning_task_status(
                 session,
                 task_id=uuid_task_id,
+                owner_user_id=resolved_owner_user_id,
                 status=status,
                 total_rows=total_rows,
                 cleaned_rows=total_rows,
@@ -588,7 +654,11 @@ def run_chunked_cleaning(
     sanitizer_strategy: str | None = None,
     user_confirmed_rules: list[dict[str, Any]] | None = None,
     dedup_subset: list[str] | None = None,
+    owner_user_id: str | None = None,
 ) -> dict[str, Any]:
+    if not owner_user_id:
+        raise ValueError("owner_user_id is required for chunked cleaning")
+
     processor = PandasProcessor(chunk_size=chunk_size)
 
     chunks_dir = CHUNKS_DIR / task_id
@@ -605,6 +675,7 @@ def run_chunked_cleaning(
         chunk_tasks.append(
             process_single_chunk.s(
                 parent_task_id=task_id,
+                owner_user_id=str(owner_user_id),
                 chunk_index=i,
                 chunk_path=chunk_path,
                 workflow_name=workflow_name,
@@ -620,6 +691,7 @@ def run_chunked_cleaning(
     chord(chunk_tasks)(
         merge_cleaned_chunks.s(
             parent_task_id=task_id,
+            owner_user_id=str(owner_user_id),
             output_path=output_path,
             output_format=output_format,
             workflow_name=workflow_name,
@@ -648,10 +720,21 @@ def run_incremental_cleaning(
     **kwargs: Any,
 ) -> dict[str, Any]:
     file_hash = hashlib.sha256(Path(input_path).read_bytes()).hexdigest()
+    owner_user_id = kwargs.get("owner_user_id")
+    if not owner_user_id:
+        raise ValueError("owner_user_id is required for incremental cleaning")
+    try:
+        owner_uuid = uuid.UUID(str(owner_user_id))
+    except ValueError as exc:
+        raise ValueError("owner_user_id must be a valid UUID") from exc
 
     async def _check_and_run() -> dict[str, Any]:
         async with AsyncSessionLocal() as session:
-            ds = await get_data_source(session, uuid.UUID(dataset_id))
+            ds = await get_data_source(
+                session,
+                uuid.UUID(dataset_id),
+                owner_user_id=owner_uuid,
+            )
             if ds and ds.connection_info.get("last_input_hash") == file_hash:
                 logger.info("No changes detected for dataset %s, skipping", dataset_id)
                 return {"status": "skipped", "reason": "no_changes"}

@@ -42,7 +42,11 @@ class SemanticCallerAgent(BaseAgent):
         max_rows = int(payload.get("max_rows", 20))
         target_columns = payload.get("target_columns")
         query = payload.get("query") or self._build_query(dataframe, target_columns)
-        rag_result = self._retrieve_context(query=query, limit=int(payload.get("rag_limit", 5)))
+        rag_result = self._retrieve_context(
+            query=query,
+            owner_user_id=context.owner_user_id,
+            limit=int(payload.get("rag_limit", 5)),
+        )
         prompt = self._build_prompt(query=query, rag_context=rag_result.to_prompt_context(), dataframe=dataframe, max_rows=max_rows)
         llm_response = await self._call_llm(prompt)
         suggestions = self._parse_llm_response(llm_response)
@@ -61,12 +65,21 @@ class SemanticCallerAgent(BaseAgent):
 
         return result
 
-    def _retrieve_context(self, query: str, limit: int):
-        if not self.enable_remote_rag:
+    def _retrieve_context(
+        self,
+        query: str,
+        owner_user_id: str | None,
+        limit: int,
+    ):
+        if not self.enable_remote_rag or not owner_user_id:
             from backend.knowledge.graph_rag import RetrievalResult
 
             return RetrievalResult(query=query, generated_queries=[query], graph_context=[], vector_context=[], reranked_context=[])
-        return self.graph_rag.retrieve(query=query, limit=limit)
+        return self.graph_rag.retrieve(
+            query=query,
+            owner_user_id=owner_user_id,
+            limit=limit,
+        )
 
     def _resolve_dataframe(self, payload: dict[str, Any]) -> pd.DataFrame:
         dataframe = payload.get("dataframe")

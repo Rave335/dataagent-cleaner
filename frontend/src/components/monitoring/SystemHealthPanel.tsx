@@ -76,22 +76,22 @@ export function SystemHealthPanel({ health, loading, onRefresh }: SystemHealthPa
         <Space direction="vertical" size={16} style={{ width: "100%" }}>
           <Descriptions column={1} size="small">
             <Descriptions.Item label="整体状态">
-              <ServiceStatusTag status={health?.status} />
+              <ServiceStatusTag status={health?.status} label={health?.status_label} />
             </Descriptions.Item>
             <Descriptions.Item label="PostgreSQL">
-              <ServiceStatusTag status={health?.postgres} />
+              <ServiceStatusTag status={health?.postgres} label={health?.postgres_label} />
             </Descriptions.Item>
             <Descriptions.Item label="Redis">
-              <ServiceStatusTag status={health?.redis} />
+              <ServiceStatusTag status={health?.redis} label={health?.redis_label} />
             </Descriptions.Item>
             <Descriptions.Item label="Neo4j">
-              <ServiceStatusTag status={health?.neo4j} />
+              <ServiceStatusTag status={health?.neo4j} label={health?.neo4j_label} />
             </Descriptions.Item>
             <Descriptions.Item label="Chroma">
-              <ServiceStatusTag status={health?.chroma} />
+              <ServiceStatusTag status={health?.chroma} label={health?.chroma_label} />
             </Descriptions.Item>
             <Descriptions.Item label="MinIO">
-              <ServiceStatusTag status={health?.minio} />
+              <ServiceStatusTag status={health?.minio} label={health?.minio_label} />
             </Descriptions.Item>
           </Descriptions>
           <Typography.Text type="secondary">

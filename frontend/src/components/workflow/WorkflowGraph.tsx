@@ -5,6 +5,7 @@ import { getTaskStatusMeta } from "@/utils/format";
 
 export interface WorkflowNodeState {
   status?: string;
+  statusLabel?: string;
   durationMs?: number | null;
   hint?: string;
 }
@@ -59,7 +60,7 @@ export function WorkflowGraph({ title = "LangGraph 工作流", states = {} }: Wo
                   <Space direction="vertical" size={8} style={{ width: "100%" }}>
                     <Space align="center">
                       <Tag color="blue">#{index + 1}</Tag>
-                      <Tag color={meta.color}>{meta.label}</Tag>
+                      <Tag color={meta.color}>{state?.statusLabel || meta.label}</Tag>
                     </Space>
                     <Typography.Title level={5} style={{ margin: 0 }}>
                       {node.title}
@@ -88,7 +89,7 @@ export function WorkflowGraph({ title = "LangGraph 工作流", states = {} }: Wo
                     <Space direction="vertical" size={8}>
                       <Space>
                         <Tag color="purple">可选</Tag>
-                        <Tag color={meta.color}>{meta.label}</Tag>
+                        <Tag color={meta.color}>{state?.statusLabel || meta.label}</Tag>
                       </Space>
                       <Typography.Title level={5} style={{ margin: 0 }}>
                         {node.title}

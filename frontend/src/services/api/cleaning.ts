@@ -50,12 +50,13 @@ export interface BatchUploadResult {
     celery_task_id?: string;
     file_name: string;
     status: string;
+    status_label?: string;
     quality_report?: Record<string, unknown>;
   }[];
 }
 
 export function listCleaningTasks(): Promise<CleaningTaskSummary[]> {
-  return unwrapData(http.get("/cleaning"));
+  return unwrapData(http.get("/cleaning", { params: { _ts: Date.now() } }));
 }
 
 export function getCleaningTask(taskId: string): Promise<CleaningTaskRead> {
@@ -166,6 +167,7 @@ export interface OCRUploadResult {
   workflow_name: string;
   data_source_id: string;
   status: string;
+  status_label?: string;
   file_name: string;
   ocr_row_count: number;
 }

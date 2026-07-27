@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -68,10 +69,17 @@ class GraphRAG:
         limit: int = 5,
         multi_query: bool = True,
         include_parent: bool = True,
+        owner_user_id: str | None = None,
     ) -> RetrievalResult:
+        owner = self._require_owner_user_id(owner_user_id)
         generated_queries = self.generate_queries(query) if multi_query else [query]
-        graph_context = self._retrieve_graph(generated_queries, limit=limit)
-        vector_context = self._retrieve_vector(generated_queries, limit=limit, include_parent=include_parent)
+        graph_context = self._retrieve_graph(generated_queries, owner_user_id=owner, limit=limit)
+        vector_context = self._retrieve_vector(
+            generated_queries,
+            owner_user_id=owner,
+            limit=limit,
+            include_parent=include_parent,
+        )
         reranked_context = self._rerank(query=query, graph_context=graph_context, vector_context=vector_context)[:limit]
 
         return RetrievalResult(
@@ -82,8 +90,18 @@ class GraphRAG:
             reranked_context=reranked_context,
         )
 
-    def build_prompt_context(self, query: str, limit: int = 5, max_chars: int = 6000) -> str:
-        return self.retrieve(query=query, limit=limit).to_prompt_context(max_chars=max_chars)
+    def build_prompt_context(
+        self,
+        query: str,
+        limit: int = 5,
+        max_chars: int = 6000,
+        owner_user_id: str | None = None,
+    ) -> str:
+        return self.retrieve(
+            query=query,
+            owner_user_id=owner_user_id,
+            limit=limit,
+        ).to_prompt_context(max_chars=max_chars)
 
     def generate_queries(self, query: str) -> list[str]:
         variants = [query]
@@ -105,11 +123,30 @@ class GraphRAG:
         name: str,
         semantic_type: str | None = None,
         metadata: dict[str, Any] | None = None,
+        owner_user_id: str | None = None,
     ) -> None:
-        self.graph_store.upsert_field(field_id=field_id, dataset=dataset_id, name=name, semantic_type=semantic_type)
+        owner = self._require_owner_user_id(owner_user_id)
+        self.graph_store.upsert_field(
+            owner_user_id=owner,
+            field_id=field_id,
+            dataset=dataset_id,
+            name=name,
+            semantic_type=semantic_type,
+        )
         document = f"Field {name} in dataset {dataset_id}; semantic_type={semantic_type}; metadata={metadata or {}}"
-        payload = {"kind": "field", "dataset_id": dataset_id, "field_id": field_id, "name": name, **(metadata or {})}
-        self.vector_store.add_parent_document(parent_id=f"field:{field_id}", document=document, metadata=payload)
+        payload = {
+            **(metadata or {}),
+            "kind": "field",
+            "owner_user_id": owner,
+            "dataset_id": dataset_id,
+            "field_id": field_id,
+            "name": name,
+        }
+        self.vector_store.add_parent_document(
+            parent_id=self._parent_document_id(owner, "field", field_id),
+            document=document,
+            metadata=payload,
+        )
 
     def index_rule(
         self,
@@ -118,13 +155,35 @@ class GraphRAG:
         rule_type: str,
         definition: dict[str, Any],
         field_ids: list[str] | None = None,
+        owner_user_id: str | None = None,
     ) -> None:
+        owner = self._require_owner_user_id(owner_user_id)
         document = f"Rule {name} ({rule_type}): {definition}"
-        metadata = {"kind": "rule", "rule_id": rule_id, "rule_type": rule_type, "name": name}
-        self.graph_store.upsert_rule(rule_id=rule_id, name=name, rule_type=rule_type, definition=definition)
+        metadata = {
+            "kind": "rule",
+            "owner_user_id": owner,
+            "rule_id": rule_id,
+            "rule_type": rule_type,
+            "name": name,
+        }
+        self.graph_store.upsert_rule(
+            owner_user_id=owner,
+            rule_id=rule_id,
+            name=name,
+            rule_type=rule_type,
+            definition=definition,
+        )
         for field_id in field_ids or []:
-            self.graph_store.link_rule_to_field(rule_id=rule_id, field_id=field_id)
-        self.vector_store.add_parent_document(parent_id=f"rule:{rule_id}", document=document, metadata=metadata)
+            self.graph_store.link_rule_to_field(
+                owner_user_id=owner,
+                rule_id=rule_id,
+                field_id=field_id,
+            )
+        self.vector_store.add_parent_document(
+            parent_id=self._parent_document_id(owner, "rule", rule_id),
+            document=document,
+            metadata=metadata,
+        )
 
     def index_case(
         self,
@@ -134,45 +193,71 @@ class GraphRAG:
         metadata: dict[str, Any] | None = None,
         fields: list[str] | None = None,
         rules: list[str] | None = None,
+        owner_user_id: str | None = None,
     ) -> None:
+        owner = self._require_owner_user_id(owner_user_id)
         payload = {
+            **(metadata or {}),
             "kind": "case",
+            "owner_user_id": owner,
             "case_id": case_id,
             "task_id": task_id,
             "field_count": len(fields or []),
             "rule_count": len(rules or []),
-            **(metadata or {}),
         }
         self.graph_store.record_cleaning_case(
+            owner_user_id=owner,
             case_id=case_id,
             task_id=task_id,
             summary=summary,
             fields=fields or [],
             rules=rules or [],
         )
-        self.vector_store.add_parent_document(parent_id=f"case:{case_id}", document=summary, metadata=payload)
+        self.vector_store.add_parent_document(
+            parent_id=self._parent_document_id(owner, "case", case_id),
+            document=summary,
+            metadata=payload,
+        )
 
     def close(self) -> None:
         self.graph_store.close()
 
-    def _retrieve_graph(self, queries: list[str], limit: int) -> list[dict[str, Any]]:
+    def _retrieve_graph(
+        self,
+        queries: list[str],
+        *,
+        owner_user_id: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for query in queries:
             try:
-                for item in self.graph_store.search_context(query, limit=limit):
+                for item in self.graph_store.search_context(
+                    query,
+                    owner_user_id=owner_user_id,
+                    limit=limit,
+                ):
                     item["_query"] = query
                     results.append(item)
             except Exception as exc:
                 logger.warning("Graph retrieval failed for query %s: %s", query, exc)
         return self._dedupe_graph(results)
 
-    def _retrieve_vector(self, queries: list[str], limit: int, include_parent: bool) -> list[dict[str, Any]]:
+    def _retrieve_vector(
+        self,
+        queries: list[str],
+        *,
+        owner_user_id: str,
+        limit: int,
+        include_parent: bool,
+    ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for query in queries:
             try:
                 for item in self.vector_store.query_with_parents(
                     query_text=query,
                     n_results=limit,
+                    where={"owner_user_id": owner_user_id},
                     include_parent=include_parent,
                 ):
                     item["_query"] = query
@@ -277,3 +362,14 @@ class GraphRAG:
             seen.add(normalized)
             unique.append(normalized)
         return unique
+
+    @staticmethod
+    def _require_owner_user_id(owner_user_id: str | None) -> str:
+        try:
+            return str(uuid.UUID(str(owner_user_id)))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("owner_user_id must be a valid UUID") from exc
+
+    @staticmethod
+    def _parent_document_id(owner_user_id: str, kind: str, resource_id: str) -> str:
+        return f"{owner_user_id}:{kind}:{resource_id}"

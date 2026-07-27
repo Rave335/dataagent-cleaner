@@ -110,11 +110,13 @@ class CleaningOrchestrator:
         dataset_id: str | None = None,
         sanitizer_strategy: str | None = None,
         confirmed_rules: list[dict[str, Any]] | None = None,
+        owner_user_id: str | None = None,
     ) -> CleaningGraphState:
         self._sanitizer_strategy = sanitizer_strategy or "none"
         selected_workflow = workflow_name or "default_clean_flow"
         state = initial_state(
             task_id=task_id,
+            owner_user_id=owner_user_id,
             dataframe=dataframe,
             input_path=input_path,
             output_path=output_path,
@@ -134,6 +136,7 @@ class CleaningOrchestrator:
     def _context(self, state: CleaningGraphState) -> AgentContext:
         return AgentContext(
             task_id=state["task_id"],
+            owner_user_id=state.get("owner_user_id"),
             dataset_id=state.get("dataset_id"),
             workflow_name=state.get("workflow_name"),
         )

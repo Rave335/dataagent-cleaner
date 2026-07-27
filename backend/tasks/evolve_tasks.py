@@ -17,12 +17,13 @@ logger = get_logger("tasks.evolve_tasks")
 _graph_rag = GraphRAG()
 
 
-async def _run_evolution_async() -> dict[str, Any]:
+async def _run_evolution_async(owner_user_id: str | None = None) -> dict[str, Any]:
     meta_agent = MetaAgent()
     workflow = meta_agent.load_workflow("default_clean_flow")
     evolver = EvolverAgent(memory=None)
     context = AgentContext(
         task_id=f"bootstrap:{uuid.uuid4()}",
+        owner_user_id=owner_user_id,
         dataset_id="bootstrap_dataset",
         workflow_name=workflow.workflow_name,
     )
@@ -51,16 +52,16 @@ async def _run_evolution_async() -> dict[str, Any]:
 
 
 @celery_app.task(name="backend.tasks.evolve_tasks.run_evolution", autoretry_for=(Exception,), retry_backoff=True, max_retries=3)
-def run_evolution() -> dict[str, Any]:
+def run_evolution(owner_user_id: str | None = None) -> dict[str, Any]:
     try:
-        return asyncio.run(_run_evolution_async())
+        return asyncio.run(_run_evolution_async(owner_user_id=owner_user_id))
     except Exception as exc:
         logger.exception("run_evolution failed")
         raise exc
 
 
 @celery_app.task(name="backend.tasks.evolve_tasks.update_knowledge_graph", autoretry_for=(Exception,), retry_backoff=True, max_retries=3)
-def update_knowledge_graph() -> dict[str, Any]:
+def update_knowledge_graph(owner_user_id: str | None = None) -> dict[str, Any]:
     try:
         meta_agent = MetaAgent()
         workflow = meta_agent.load_workflow("default_clean_flow")
@@ -69,8 +70,16 @@ def update_knowledge_graph() -> dict[str, Any]:
             "node_names": list(workflow.node_names),
             "entry_point": workflow.entry_point,
         }
+        if not owner_user_id:
+            return {
+                "status": "skipped",
+                "graph_state": graph_state,
+                "indexed": False,
+                "warning": "owner_user_id is required for knowledge graph writes",
+            }
         try:
             _graph_rag.index_case(
+                owner_user_id=owner_user_id,
                 case_id=f"graph-update:{uuid.uuid4()}",
                 task_id=f"graph-update:{uuid.uuid4()}",
                 summary=f"Workflow snapshot: {graph_state}",

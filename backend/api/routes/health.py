@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies import get_db_session, get_redis_client
 from backend.api.dependencies import is_db_temporarily_unavailable, mark_db_unavailable
+from backend.common.status_labels import with_status_label
 from backend.knowledge.graph_store import GraphStore
 from backend.knowledge.vector_store import VectorStore
 from backend.models.schemas import ApiResponse, HealthCheck
@@ -123,7 +124,7 @@ async def health_check(
 
 @router.get("/health/live", response_model=ApiResponse)
 async def health_live() -> ApiResponse:
-    return ApiResponse(data={"status": "ok"})
+    return ApiResponse(data=with_status_label({"status": "ok"}))
 
 
 @router.get("/health/ready", response_model=ApiResponse)
