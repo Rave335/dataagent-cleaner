@@ -93,8 +93,8 @@ async def _build_health_result(
             result.redis = "error"
 
         neo4j_status, chroma_status, minio_status = await asyncio.gather(
-            _probe_dependency("neo4j", lambda: GraphStore().ping()),
-            _probe_dependency("chroma", lambda: VectorStore().ping()),
+            _probe_dependency("neo4j", lambda: GraphStore.get_instance().ping()),
+            _probe_dependency("chroma", lambda: VectorStore.get_instance().ping()),
             _probe_dependency("minio", _probe_minio),
         )
 

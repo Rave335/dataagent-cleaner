@@ -46,8 +46,8 @@ async def _probe_dependency(name: str, probe: Any) -> str:
 
 async def _check_services() -> dict[str, str]:
     return {
-        "neo4j": await _probe_dependency("neo4j", lambda: GraphStore().ping()),
-        "chroma": await _probe_dependency("chroma", lambda: VectorStore().ping()),
+        "neo4j": await _probe_dependency("neo4j", lambda: GraphStore.get_instance().ping()),
+        "chroma": await _probe_dependency("chroma", lambda: VectorStore.get_instance().ping()),
     }
 
 
@@ -138,7 +138,7 @@ async def list_graph_fields(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     owner_user_id = str(get_authenticated_user_id(user))
-    store = GraphStore()
+    store = GraphStore.get_instance()
     if keyword.strip():
         try:
             results = await asyncio.wait_for(
@@ -174,7 +174,7 @@ async def list_graph_rules(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     owner_user_id = str(get_authenticated_user_id(user))
-    store = GraphStore()
+    store = GraphStore.get_instance()
     if keyword.strip():
         try:
             results = await asyncio.wait_for(
@@ -210,7 +210,7 @@ async def list_graph_cases(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     owner_user_id = str(get_authenticated_user_id(user))
-    store = GraphStore()
+    store = GraphStore.get_instance()
     if keyword.strip():
         try:
             results = await asyncio.wait_for(
@@ -245,7 +245,7 @@ async def get_field_lineage(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     owner_user_id = str(get_authenticated_user_id(user))
-    store = GraphStore()
+    store = GraphStore.get_instance()
     return await _safe_graph_query(
         store,
         """

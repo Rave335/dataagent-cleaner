@@ -25,6 +25,8 @@ _DEFAULT_SEPARATORS = [
 
 
 class VectorStore:
+    _instance: VectorStore | None = None
+
     def __init__(
         self,
         host: str | None = None,
@@ -66,6 +68,26 @@ class VectorStore:
         self._collection = client.get_or_create_collection(name=self.collection_name)
         self._load_parent_documents()
         return self._collection
+
+    def close(self) -> None:
+        if self._client is not None:
+            client_close = getattr(self._client, "close", None)
+            if callable(client_close):
+                client_close()
+        self._client = None
+        self._collection = None
+
+    @classmethod
+    def get_instance(cls) -> VectorStore:
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    @classmethod
+    def close_instance(cls) -> None:
+        if cls._instance is not None:
+            cls._instance.close()
+            cls._instance = None
 
     def ping(self) -> bool:
         try:

@@ -125,9 +125,9 @@ class SemanticCallerAgent(BaseAgent):
         if not api_key or api_key == "sk-":
             return self._fallback_response(prompt)
 
-        from openai import AsyncOpenAI
+        from backend.common.llm_client import get_llm_client
 
-        client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        client = get_llm_client()
         try:
             response = await client.chat.completions.create(
                 model=model,

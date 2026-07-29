@@ -18,6 +18,8 @@ logger = get_logger("knowledge.graph_store")
 
 
 class GraphStore:
+    _instance: GraphStore | None = None
+
     def __init__(
         self,
         uri: str | None = None,
@@ -33,6 +35,18 @@ class GraphStore:
 
     def close(self) -> None:
         self._driver.close()
+
+    @classmethod
+    def get_instance(cls) -> GraphStore:
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    @classmethod
+    def close_instance(cls) -> None:
+        if cls._instance is not None:
+            cls._instance.close()
+            cls._instance = None
 
     def ping(self) -> bool:
         try:

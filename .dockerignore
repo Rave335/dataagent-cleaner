@@ -1,6 +1,7 @@
 # Environment files (contain secrets, use env_file in compose)
 .env
 .env.*
+!.env.example
 deploy/.env
 
 # Python

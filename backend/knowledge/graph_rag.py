@@ -221,6 +221,8 @@ class GraphRAG:
 
     def close(self) -> None:
         self.graph_store.close()
+        if self.vector_store is not None:
+            self.vector_store.close()
 
     def _retrieve_graph(
         self,
